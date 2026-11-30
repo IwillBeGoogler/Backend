@@ -83,10 +83,56 @@ func TestChallengePlanAPI(t *testing.T) {
 	vali.do("DELETE", tick(pub, 1, k1), nil, 204, nil)
 	vali.do("DELETE", tick(pub, 1, k1), nil, 204, nil)
 
-	var detail challengeView
-	anon.do("GET", pub, nil, 200, &detail)
-	if detail.Stats.DaysDone != 0 {
-		t.Errorf("ticks counted as days: %+v", detail.Stats)
+	type progress struct {
+		DaysDone int      `json:"days_done"`
+		Checked  []string `json:"checked"`
+		Copies   int      `json:"copies"`
+		Stats    struct {
+			DaysDone      int `json:"days_done"`
+			CurrentStreak int `json:"current_streak"`
+		} `json:"stats"`
+		CopiedFrom *struct {
+			Author string `json:"author"`
+		} `json:"copied_from"`
+	}
+	read := func(path string) progress {
+		var p progress
+		anon.do("GET", path, nil, 200, &p)
+		return p
+	}
+	// the owner ticked the whole of today's day; a follower's ticks never count
+	if p := read(pub); p.Stats.DaysDone != 1 || p.Stats.CurrentStreak != 1 || p.DaysDone != 1 || len(p.Checked) != 1 {
+		t.Errorf("after the owner's full day: %+v", p)
+	}
+	ali.do("GET", pub+"/plan", nil, 200, &got)
+	today := got.Days[0].Items[0].Key
+	ali.do("DELETE", tick(pub, 1, today), nil, 204, nil)
+	if p := read(pub); p.Stats.DaysDone != 0 || len(p.Checked) != 0 {
+		t.Errorf("after unticking: %+v", p)
+	}
+	ali.do("PUT", tick(pub, 2, got.Days[1].Items[0].Key), nil, 204, nil)
+	if p := read(pub); p.Stats.DaysDone != 0 {
+		t.Errorf("a day that is not today counted: %+v", p)
+	}
+	ali.do("PUT", tick(pub, 1, today), nil, 204, nil)
+
+	anon.do("POST", pub+"/copy", map[string]any{"timezone": "UTC"}, 401, nil)
+	vali.do("POST", priv+"/copy", map[string]any{"timezone": "UTC"}, 404, nil)
+	ali.do("POST", priv+"/copy", map[string]any{"timezone": "UTC"}, 400, nil)
+	vali.do("POST", pub+"/copy", map[string]any{"timezone": "Nowhere/City"}, 400, nil)
+	var c challengeView
+	vali.do("POST", pub+"/copy", map[string]any{"timezone": "UTC"}, 201, &c)
+	cp := fmt.Sprintf("/api/challenges/%d", c.ID)
+	got = planView{}
+	vali.do("GET", cp+"/plan", nil, 200, &got)
+	if len(got.Days) != 2 || len(got.OwnerChecks) != 0 {
+		t.Errorf("copied plan = %+v", got)
+	}
+	if p := read(cp); p.CopiedFrom == nil || p.CopiedFrom.Author != "ali" || p.Stats.DaysDone != 0 {
+		t.Errorf("copy = %+v", p)
+	}
+	if p := read(pub); p.Copies != 1 || p.Stats.DaysDone != 1 {
+		t.Errorf("source after copy = %+v", p)
 	}
 
 	ali.do("PUT", priv+"/plan", first, 200, nil)

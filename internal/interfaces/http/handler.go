@@ -134,6 +134,7 @@ func (h *Handler) Routes(mux *http.ServeMux) {
 
 	mux.HandleFunc("GET /api/challenges", h.listChallenges)
 	mux.HandleFunc("POST /api/challenges", h.createChallenge)
+	mux.HandleFunc("POST /api/challenges/{id}/copy", h.copyChallenge)
 	mux.HandleFunc("GET /api/challenges/{id}", h.getChallenge)
 	mux.HandleFunc("PATCH /api/challenges/{id}", h.updateChallenge)
 	mux.HandleFunc("DELETE /api/challenges/{id}", h.deleteChallenge)

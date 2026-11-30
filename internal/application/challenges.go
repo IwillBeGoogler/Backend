@@ -41,6 +41,50 @@ func (b *Blog) CreateChallenge(ctx context.Context, actor user.User, in challeng
 	return b.Challenges.Create(ctx, actor.ID, in, now)
 }
 
+// CopyChallenge starts the actor's own copy of a public challenge today, with
+// its title, description, length and plan.
+func (b *Blog) CopyChallenge(ctx context.Context, actor user.User, id int, in challenge.CopyInput) (challenge.Challenge, error) {
+	ctx, span := tracer.Start(ctx, "Blog.CopyChallenge")
+	defer span.End()
+	var none challenge.Challenge
+	if err := b.Authz.Can(ctx, "post", "create", 0, 0); err != nil {
+		return none, err
+	}
+	if err := b.requireVerified(actor); err != nil {
+		return none, err
+	}
+	src, err := b.Challenges.Get(ctx, id)
+	switch {
+	case err != nil:
+		return none, err
+	case !b.canSee(ctx, src, actor.ID):
+		return none, domain.ErrNotFound
+	case src.Visibility != challenge.Public:
+		return none, domain.Invalid("only public challenges can be copied")
+	}
+	if src.UserID != actor.ID {
+		if err := b.notBlocked(ctx, actor.ID, src.UserID); err != nil {
+			return none, err
+		}
+	}
+	create, err := challenge.Input{Title: src.Title, Description: src.Description, Days: src.Days,
+		Visibility: in.Visibility, Timezone: in.Timezone}.Normalize()
+	if err != nil {
+		return none, err
+	}
+	return b.Challenges.Copy(ctx, actor.ID, id, create, b.now())
+}
+
+// doneDates are the dates that count: a story or a passed checklist.
+func doneDates(days []challenge.Day, checked []string) []string {
+	done := slices.Clone(checked)
+	for _, d := range days {
+		done = append(done, d.Date)
+	}
+	slices.Sort(done)
+	return slices.Compact(done)
+}
+
 // ownChallenge loads a challenge the actor may change: its owner, or roles
 // with post.update. A private one stays hidden (not found) from others.
 func (b *Blog) ownChallenge(ctx context.Context, id int) (challenge.Challenge, error) {
@@ -80,12 +124,25 @@ func (b *Blog) GetChallenge(ctx context.Context, id, viewerID int) (challenge.De
 	if days == nil {
 		days = []challenge.Day{}
 	}
-	done := make([]string, len(days))
-	for i, d := range days {
-		done[i] = d.Date
+	checked, err := b.Challenges.CheckedDates(ctx, id)
+	if err != nil {
+		return challenge.Detail{}, err
 	}
+	if checked == nil {
+		checked = []string{}
+	}
+	done := doneDates(days, checked)
 	stats := challenge.Compute(c.StartDate, c.Days, done, challenge.Today(c.Timezone, b.now()))
-	d := challenge.Detail{Challenge: c, Stats: stats, Entries: days}
+	d := challenge.Detail{Challenge: c, Stats: stats, Entries: days, Checked: checked}
+	if d.Copies, err = b.Challenges.CountCopies(ctx, id); err != nil {
+		return challenge.Detail{}, err
+	}
+	switch src, err := b.Challenges.CopiedFrom(ctx, id); {
+	case err == nil:
+		d.CopiedFrom = &src
+	case !errors.Is(err, domain.ErrNotFound):
+		return challenge.Detail{}, err
+	}
 	today := challenge.Today(c.Timezone, b.now())
 	if d.Followers, err = b.Challenges.CountFollowers(ctx, id); err != nil {
 		return challenge.Detail{}, err
@@ -193,17 +250,47 @@ func (b *Blog) TickPlanItem(ctx context.Context, actor user.User, id, day int, k
 	if !challenge.ValidKey(key) {
 		return domain.Invalid("bad item key")
 	}
-	if !done {
-		return b.Challenges.Untick(ctx, id, actor.ID, day, key)
-	}
-	ok, err := b.Challenges.PlanItemExists(ctx, id, day, key)
-	if err != nil {
+	if done {
+		ok, err := b.Challenges.PlanItemExists(ctx, id, day, key)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return domain.ErrNotFound
+		}
+		err = b.Challenges.Tick(ctx, id, actor.ID, day, key)
+		if err != nil {
+			return err
+		}
+	} else if err := b.Challenges.Untick(ctx, id, actor.ID, day, key); err != nil {
 		return err
 	}
-	if !ok {
-		return domain.ErrNotFound
+	return b.passByChecklist(ctx, c, actor.ID, day)
+}
+
+// passByChecklist updates today's mark after a tick. Only the owner's ticks on
+// today's plan day count, so past days cannot be filled in later.
+func (b *Blog) passByChecklist(ctx context.Context, c challenge.Challenge, actorID, day int) error {
+	today := challenge.Today(c.Timezone, b.now())
+	if actorID != c.UserID || challenge.Compute(c.StartDate, c.Days, nil, today).Today != day {
+		return nil
 	}
-	return b.Challenges.Tick(ctx, id, actor.ID, day, key)
+	passed, err := b.Challenges.SyncCheckedDay(ctx, c.ID, actorID, day, today)
+	if err != nil || !passed {
+		return err
+	}
+	// announcing is best effort: the tick is saved
+	days, err := b.Challenges.Days(ctx, c.ID)
+	if err == nil {
+		var checked []string
+		if checked, err = b.Challenges.CheckedDates(ctx, c.ID); err == nil {
+			err = b.announceDay(ctx, c, today, day, len(doneDates(days, checked)))
+		}
+	}
+	if err != nil {
+		zap.L().Warn("challenge day", zap.Any("ctx", ctx), zap.Int("challenge", c.ID), zap.Error(err))
+	}
+	return nil
 }
 
 // DeleteChallenge removes the challenge; its posts stay.
@@ -400,7 +487,18 @@ func (b *Blog) announceChallengeDay(ctx context.Context, postID int) error {
 	if i < 0 {
 		return nil
 	}
+	checked, err := b.Challenges.CheckedDates(ctx, c.ID)
+	if err != nil {
+		return err
+	}
+	return b.announceDay(ctx, c, today, days[i].N, len(doneDates(days, checked)))
+}
+
+// announceDay tells followers and the owner that day n is done today, with
+// total days counted so far.
+func (b *Blog) announceDay(ctx context.Context, c challenge.Challenge, today string, n, total int) error {
 	var followers []int
+	var err error
 	if c.Visibility == challenge.Public {
 		if followers, err = b.Challenges.FollowerIDs(ctx, c.ID); err != nil {
 			return err
@@ -418,7 +516,7 @@ func (b *Blog) announceChallengeDay(ctx context.Context, postID int) error {
 		}
 	}
 	once("day:"+itoa(c.ID)+":"+today, func() {
-		b.notifyLogged(ctx, note(social.NotifyChallengeDay, c.UserID, itoa(days[i].N)), followers...)
+		b.notifyLogged(ctx, note(social.NotifyChallengeDay, c.UserID, itoa(n)), followers...)
 	})
 	once("praise:"+itoa(c.UserID)+":"+today, func() {
 		b.notifyLogged(ctx, note(social.NotifyChallengePraise, 0, variantText("praise", today)), c.UserID)
@@ -427,7 +525,7 @@ func (b *Blog) announceChallengeDay(ctx context.Context, postID int) error {
 	// lost; only the highest newly reached one is announced.
 	reached := 0
 	for _, m := range challenge.Milestones {
-		if len(days) >= m {
+		if total >= m {
 			once("ms:"+itoa(c.ID)+":"+itoa(m), func() { reached = max(reached, m) })
 		}
 	}

@@ -35,10 +35,11 @@ func (b *Blog) ClaimCertificate(ctx context.Context, actor user.User, id int) (c
 	if err != nil {
 		return none, false, err
 	}
-	done := make([]string, len(days))
-	for i, d := range days {
-		done[i] = d.Date
+	checked, err := b.Challenges.CheckedDates(ctx, id)
+	if err != nil {
+		return none, false, err
 	}
+	done := doneDates(days, checked)
 	now := b.now()
 	stats := challenge.Compute(c.StartDate, c.Days, done, challenge.Today(c.Timezone, now))
 	if err := challenge.Eligible(c.Days, stats); err != nil {

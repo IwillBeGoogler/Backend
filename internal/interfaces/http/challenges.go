@@ -303,3 +303,26 @@ func (h *Handler) setPlanTick(w http.ResponseWriter, r *http.Request, done bool)
 	}
 	noContent(w, r, h.Blog.TickPlanItem(r.Context(), actor, id, day, r.PathValue("key"), done), "plan item not found")
 }
+
+// copyChallenge starts the caller's copy of a public challenge today, with its
+// plan; progress, stories and ticks are not copied.
+//
+// 400 for a private one; at most 3 running per user.
+// Auth: post.create.
+//
+// spector:tags challenges
+func (h *Handler) copyChallenge(w http.ResponseWriter, r *http.Request) {
+	actor, ok := h.requireUser(w, r)
+	if !ok {
+		return
+	}
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	var in challenge.CopyInput
+	if decode(w, r, &in) {
+		c, err := h.Blog.CopyChallenge(r.Context(), actor, id, in)
+		respond(w, r, http.StatusCreated, c, err, challengeNotFound)
+	}
+}

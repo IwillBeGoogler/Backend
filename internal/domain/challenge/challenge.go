@@ -182,17 +182,36 @@ func Compute(start string, days int, done []string, today string) Stats {
 // Detail is a challenge with its progress and counted days in order.
 type Detail struct {
 	Challenge
-	Stats        Stats `json:"stats"`
-	Entries      []Day `json:"entries"`
-	Followers    int   `json:"followers"`
-	IsFollowing  bool  `json:"is_following"`
-	CheersToday  int   `json:"cheers_today"`
-	CheeredToday bool  `json:"cheered_today"`
+	Stats   Stats `json:"stats"`
+	Entries []Day `json:"entries"`
+	// Checked are the dates passed by ticking the whole plan day.
+	Checked []string `json:"checked"`
+	// CopiedFrom is the public challenge this one was copied from.
+	CopiedFrom *Source `json:"copied_from,omitempty"`
+	// Copies counts the challenges copied from this one.
+	Copies       int  `json:"copies"`
+	Followers    int  `json:"followers"`
+	IsFollowing  bool `json:"is_following"`
+	CheersToday  int  `json:"cheers_today"`
+	CheeredToday bool `json:"cheered_today"`
 	// CertificateID is the issued certificate, revoked or not.
 	CertificateID string `json:"certificate_id,omitempty"`
 	// Owner only.
 	Reminders *bool  `json:"reminders,omitempty"`
 	RemindAt  string `json:"remind_at,omitempty"`
+}
+
+// Source names the challenge another was copied from.
+type Source struct {
+	ID     int    `json:"id"`
+	Author string `json:"author"`
+	Title  string `json:"title"`
+}
+
+// CopyInput starts a copy of a challenge today.
+type CopyInput struct {
+	Timezone   string `json:"timezone"`
+	Visibility string `json:"visibility"` // "public" (default) or "private"
 }
 
 // Cheers is the state of today's cheers after cheering.
@@ -273,6 +292,18 @@ type Repository interface {
 	// Tick and Untick are idempotent.
 	Tick(ctx context.Context, id, userID, day int, key string) error
 	Untick(ctx context.Context, id, userID, day int, key string) error
+
+	// CheckedDates lists the dates passed by checklist, in order.
+	CheckedDates(ctx context.Context, id int) ([]string, error)
+	// SyncCheckedDay marks date as passed when the user has ticked every item
+	// of the plan day, and clears the mark otherwise. It reports a new pass.
+	SyncCheckedDay(ctx context.Context, id, userID, day int, date string) (bool, error)
+	// Copy is Create for a copy of source, with its plan.
+	Copy(ctx context.Context, userID, source int, in Input, now time.Time) (Challenge, error)
+	// CopiedFrom is the source of a copy; not found when there is none the
+	// public may see.
+	CopiedFrom(ctx context.Context, id int) (Source, error)
+	CountCopies(ctx context.Context, id int) (int, error)
 
 	// Claim takes a send-once key; false if it was already taken.
 	Claim(ctx context.Context, key string) (bool, error)
