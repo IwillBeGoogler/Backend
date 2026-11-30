@@ -229,3 +229,77 @@ func (h *Handler) cheerChallenge(w http.ResponseWriter, r *http.Request) {
 		respond(w, r, http.StatusOK, c, err, challengeNotFound)
 	}
 }
+
+// maxPlanBody fits 365 days of full items.
+const maxPlanBody = 4 << 20
+
+// getChallengePlan returns the daily plan with the owner's and the caller's
+// ticks.
+//
+// Private challenges are 404 to others.
+// Auth: optional.
+//
+// spector:tags challenges
+func (h *Handler) getChallengePlan(w http.ResponseWriter, r *http.Request) {
+	if id, ok := pathID(w, r); ok {
+		p, err := h.Blog.ChallengePlan(r.Context(), id, h.viewerID(r))
+		respond(w, r, http.StatusOK, p, err, challengeNotFound)
+	}
+}
+
+// putChallengePlan replaces the whole daily plan; no days clears it.
+//
+// Ticks survive on items whose link (or text, without a link) is unchanged.
+// Auth: challenge owner or post.update.
+//
+// spector:tags challenges
+func (h *Handler) putChallengePlan(w http.ResponseWriter, r *http.Request) {
+	actor, ok := h.requireUser(w, r)
+	if !ok {
+		return
+	}
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	var in challenge.PlanInput
+	if decodeLimit(w, r, &in, maxPlanBody) {
+		p, err := h.Blog.SetChallengePlan(r.Context(), actor, id, in)
+		respond(w, r, http.StatusOK, p, err, challengeNotFound)
+	}
+}
+
+// tickPlanItem ticks a plan item for the caller; repeating is a no-op.
+//
+// Auth: signed in.
+//
+// spector:tags challenges
+func (h *Handler) tickPlanItem(w http.ResponseWriter, r *http.Request) {
+	h.setPlanTick(w, r, true)
+}
+
+// untickPlanItem clears the caller's tick; a no-op when not ticked.
+//
+// Auth: signed in.
+//
+// spector:tags challenges
+func (h *Handler) untickPlanItem(w http.ResponseWriter, r *http.Request) {
+	h.setPlanTick(w, r, false)
+}
+
+func (h *Handler) setPlanTick(w http.ResponseWriter, r *http.Request, done bool) {
+	actor, ok := h.requireUser(w, r)
+	if !ok {
+		return
+	}
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	day, err := strconv.Atoi(r.PathValue("day"))
+	if err != nil || day < 1 || day > challenge.MaxDays {
+		writeError(w, r, http.StatusBadRequest, "bad day")
+		return
+	}
+	noContent(w, r, h.Blog.TickPlanItem(r.Context(), actor, id, day, r.PathValue("key"), done), "plan item not found")
+}

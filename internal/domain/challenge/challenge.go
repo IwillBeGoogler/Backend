@@ -262,6 +262,18 @@ type Repository interface {
 	CheersOn(ctx context.Context, id int, day string) (int, error)
 	Cheered(ctx context.Context, id, userID int, day string) (bool, error)
 
+	// PlanDays lists the plan in day order; empty when there is none.
+	PlanDays(ctx context.Context, id int) ([]PlanDay, error)
+	// ReplacePlan swaps all days in one transaction and drops the ticks
+	// whose item is gone.
+	ReplacePlan(ctx context.Context, id int, days []PlanDay) error
+	// PlanChecks returns one user's ticks as day -> item keys.
+	PlanChecks(ctx context.Context, id, userID int) (map[int][]string, error)
+	PlanItemExists(ctx context.Context, id, day int, key string) (bool, error)
+	// Tick and Untick are idempotent.
+	Tick(ctx context.Context, id, userID, day int, key string) error
+	Untick(ctx context.Context, id, userID, day int, key string) error
+
 	// Claim takes a send-once key; false if it was already taken.
 	Claim(ctx context.Context, key string) (bool, error)
 	// PurgeSent drops keys older than before, except milestone keys, which

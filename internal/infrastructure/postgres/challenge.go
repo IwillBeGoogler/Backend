@@ -302,3 +302,75 @@ func (r *ChallengeRepo) ReminderCandidates(ctx context.Context, now time.Time) (
 		return c, err
 	})
 }
+
+func (r *ChallengeRepo) PlanDays(ctx context.Context, id int) ([]challenge.PlanDay, error) {
+	rows, err := r.db.Query(ctx, `SELECT day, week, topic, items FROM challenge_plan_days
+		WHERE challenge_id = $1 ORDER BY day`, id)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (challenge.PlanDay, error) {
+		var d challenge.PlanDay
+		err := row.Scan(&d.Day, &d.Week, &d.Topic, &d.Items)
+		return d, err
+	})
+}
+
+func (r *ChallengeRepo) ReplacePlan(ctx context.Context, id int, days []challenge.PlanDay) error {
+	return pgx.BeginFunc(ctx, r.db, func(tx pgx.Tx) error {
+		// the row lock keeps two uploads of one plan from interleaving
+		if _, err := tx.Exec(ctx, `SELECT 1 FROM challenges WHERE id = $1 FOR UPDATE`, id); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `DELETE FROM challenge_plan_days WHERE challenge_id = $1`, id); err != nil {
+			return err
+		}
+		batch := &pgx.Batch{}
+		for _, d := range days {
+			batch.Queue(`INSERT INTO challenge_plan_days (challenge_id, day, week, topic, items)
+				VALUES ($1, $2, $3, $4, $5)`, id, d.Day, d.Week, d.Topic, d.Items)
+		}
+		if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `DELETE FROM challenge_plan_checks c WHERE c.challenge_id = $1 AND NOT EXISTS (
+			SELECT 1 FROM challenge_plan_days d, jsonb_array_elements(d.items) i
+			WHERE d.challenge_id = c.challenge_id AND d.day = c.day AND i->>'key' = c.item_key)`, id)
+		return err
+	})
+}
+
+func (r *ChallengeRepo) PlanChecks(ctx context.Context, id, userID int) (map[int][]string, error) {
+	rows, err := r.db.Query(ctx, `SELECT day, item_key FROM challenge_plan_checks
+		WHERE challenge_id = $1 AND user_id = $2 ORDER BY day, item_key`, id, userID)
+	if err != nil {
+		return nil, err
+	}
+	checks := map[int][]string{}
+	var day int
+	var key string
+	_, err = pgx.ForEachRow(rows, []any{&day, &key}, func() error {
+		checks[day] = append(checks[day], key)
+		return nil
+	})
+	return checks, err
+}
+
+func (r *ChallengeRepo) PlanItemExists(ctx context.Context, id, day int, key string) (bool, error) {
+	var ok bool
+	err := r.db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM challenge_plan_days WHERE challenge_id = $1 AND day = $2
+		AND items @> jsonb_build_array(jsonb_build_object('key', $3::text)))`, id, day, key).Scan(&ok)
+	return ok, err
+}
+
+func (r *ChallengeRepo) Tick(ctx context.Context, id, userID, day int, key string) error {
+	_, err := r.db.Exec(ctx, `INSERT INTO challenge_plan_checks (challenge_id, user_id, day, item_key)
+		VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING`, id, userID, day, key)
+	return err
+}
+
+func (r *ChallengeRepo) Untick(ctx context.Context, id, userID, day int, key string) error {
+	_, err := r.db.Exec(ctx, `DELETE FROM challenge_plan_checks
+		WHERE challenge_id = $1 AND user_id = $2 AND day = $3 AND item_key = $4`, id, userID, day, key)
+	return err
+}
