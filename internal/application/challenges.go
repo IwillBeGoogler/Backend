@@ -128,6 +128,84 @@ func (b *Blog) UpdateChallenge(ctx context.Context, id int, in challenge.Input) 
 	return b.Challenges.Update(ctx, id, in)
 }
 
+// ChallengePlan returns the plan with the owner's and the viewer's ticks.
+func (b *Blog) ChallengePlan(ctx context.Context, id, viewerID int) (challenge.Plan, error) {
+	ctx, span := tracer.Start(ctx, "Blog.ChallengePlan")
+	defer span.End()
+	c, err := b.Challenges.Get(ctx, id)
+	if err != nil {
+		return challenge.Plan{}, err
+	}
+	if !b.canSee(ctx, c, viewerID) {
+		return challenge.Plan{}, domain.ErrNotFound
+	}
+	p := challenge.Plan{MyChecks: map[int][]string{}}
+	if p.Days, err = b.Challenges.PlanDays(ctx, id); err != nil {
+		return challenge.Plan{}, err
+	}
+	if p.Days == nil {
+		p.Days = []challenge.PlanDay{}
+	}
+	if p.OwnerChecks, err = b.Challenges.PlanChecks(ctx, id, c.UserID); err != nil {
+		return challenge.Plan{}, err
+	}
+	switch viewerID {
+	case 0:
+	case c.UserID:
+		p.MyChecks = p.OwnerChecks
+	default:
+		if p.MyChecks, err = b.Challenges.PlanChecks(ctx, id, viewerID); err != nil {
+			return challenge.Plan{}, err
+		}
+	}
+	return p, nil
+}
+
+// SetChallengePlan replaces the whole plan.
+func (b *Blog) SetChallengePlan(ctx context.Context, actor user.User, id int, in challenge.PlanInput) (challenge.Plan, error) {
+	ctx, span := tracer.Start(ctx, "Blog.SetChallengePlan")
+	defer span.End()
+	c, err := b.ownChallenge(ctx, id)
+	if err != nil {
+		return challenge.Plan{}, err
+	}
+	if in, err = in.Normalize(c.Days); err != nil {
+		return challenge.Plan{}, err
+	}
+	if err := b.Challenges.ReplacePlan(ctx, id, in.Days); err != nil {
+		return challenge.Plan{}, err
+	}
+	return b.ChallengePlan(ctx, id, actor.ID)
+}
+
+// TickPlanItem sets or clears the actor's tick. Clearing a missing item is a
+// no-op, so a removed item never traps anyone.
+func (b *Blog) TickPlanItem(ctx context.Context, actor user.User, id, day int, key string, done bool) error {
+	ctx, span := tracer.Start(ctx, "Blog.TickPlanItem")
+	defer span.End()
+	c, err := b.Challenges.Get(ctx, id)
+	if err != nil {
+		return err
+	}
+	if !b.canSee(ctx, c, actor.ID) {
+		return domain.ErrNotFound
+	}
+	if !challenge.ValidKey(key) {
+		return domain.Invalid("bad item key")
+	}
+	if !done {
+		return b.Challenges.Untick(ctx, id, actor.ID, day, key)
+	}
+	ok, err := b.Challenges.PlanItemExists(ctx, id, day, key)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return domain.ErrNotFound
+	}
+	return b.Challenges.Tick(ctx, id, actor.ID, day, key)
+}
+
 // DeleteChallenge removes the challenge; its posts stay.
 func (b *Blog) DeleteChallenge(ctx context.Context, id int) error {
 	ctx, span := tracer.Start(ctx, "Blog.DeleteChallenge")

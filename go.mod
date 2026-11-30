@@ -1,6 +1,6 @@
 module github.com/IWillBeGoogler/iwillbegoogler-monolith-go
 
-go 1.27.3
+go 1.27.4
 
 require (
 	github.com/bakhod1r/emailx v0.4.0

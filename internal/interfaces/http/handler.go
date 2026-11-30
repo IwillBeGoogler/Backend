@@ -4,6 +4,7 @@ package http
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"reflect"
@@ -143,6 +144,10 @@ func (h *Handler) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("DELETE /api/challenges/{id}/posts/{postId}", h.unlinkChallengePost)
 	mux.HandleFunc("GET /api/posts/{id}/challenge", h.postChallenge)
 	mux.HandleFunc("GET /api/me/challenges", h.myRunningChallenges)
+	mux.HandleFunc("GET /api/challenges/{id}/plan", h.getChallengePlan)
+	mux.HandleFunc("PUT /api/challenges/{id}/plan", h.putChallengePlan)
+	mux.HandleFunc("PUT /api/challenges/{id}/plan/{day}/items/{key}", h.tickPlanItem)
+	mux.HandleFunc("DELETE /api/challenges/{id}/plan/{day}/items/{key}", h.untickPlanItem)
 	mux.HandleFunc("GET /api/me/telegram", h.telegramStatus)
 	mux.HandleFunc("POST /api/me/telegram/link", h.telegramLink)
 	mux.HandleFunc("DELETE /api/me/telegram", h.telegramUnlink)
@@ -389,6 +394,20 @@ const maxJSONBody = 1 << 20
 
 func decode(w http.ResponseWriter, r *http.Request, v any) bool {
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxJSONBody)).Decode(v); err != nil {
+		writeError(w, r, http.StatusBadRequest, "invalid json")
+		return false
+	}
+	return true
+}
+
+// decodeLimit is decode for bodies that may be larger than maxJSONBody.
+func decodeLimit(w http.ResponseWriter, r *http.Request, v any, limit int64) bool {
+	err := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit)).Decode(v)
+	if _, tooBig := errors.AsType[*http.MaxBytesError](err); tooBig {
+		writeError(w, r, http.StatusRequestEntityTooLarge, "body too large")
+		return false
+	}
+	if err != nil {
 		writeError(w, r, http.StatusBadRequest, "invalid json")
 		return false
 	}
