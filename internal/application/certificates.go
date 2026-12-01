@@ -41,7 +41,7 @@ func (b *Blog) ClaimCertificate(ctx context.Context, actor user.User, id int) (c
 	}
 	done := doneDates(days, checked)
 	now := b.now()
-	stats := challenge.Compute(c.StartDate, c.Days, done, challenge.Today(c.Timezone, now))
+	stats := c.Progress(done, now)
 	if err := challenge.Eligible(c.Days, stats); err != nil {
 		return none, false, err
 	}

@@ -49,10 +49,11 @@ func (h *Handler) myRunningChallenges(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// createChallenge starts a challenge today (in the given time zone).
+// createChallenge starts a challenge today or on start_date (in the given
+// time zone).
 //
-// days 7-365, at most 3 running per user. days, timezone and the start date
-// cannot be changed later.
+// days 7-365, at most 3 running per user, start_date up to 365 days ahead.
+// days and timezone cannot be changed later.
 // Auth: post.create.
 //
 // spector:tags challenges
@@ -79,8 +80,8 @@ func (h *Handler) getChallenge(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// updateChallenge changes title, description, visibility, reminders (bool)
-// and remind_at ("HH:MM").
+// updateChallenge changes title, description, visibility, reminders (bool),
+// remind_at ("HH:MM") and, while no day is done, start_date.
 //
 // Fields left out keep their values; days and timezone are ignored.
 // Auth: challenge owner or post.update.
@@ -302,6 +303,46 @@ func (h *Handler) setPlanTick(w http.ResponseWriter, r *http.Request, done bool)
 		return
 	}
 	noContent(w, r, h.Blog.TickPlanItem(r.Context(), actor, id, day, r.PathValue("key"), done), "plan item not found")
+}
+
+// listChallengeLogs lists the day records: minutes and proof links, plus the
+// private note for the owner.
+//
+// Auth: optional.
+//
+// spector:tags challenges
+func (h *Handler) listChallengeLogs(w http.ResponseWriter, r *http.Request) {
+	if id, ok := pathID(w, r); ok {
+		logs, err := h.Blog.ChallengeLogs(r.Context(), id, h.viewerID(r))
+		respond(w, r, http.StatusOK, logs, err, challengeNotFound)
+	}
+}
+
+// putChallengeLog replaces one day's note, minutes (0-1440) and https proof
+// link; all empty removes the record.
+//
+// Auth: challenge owner.
+//
+// spector:tags challenges
+func (h *Handler) putChallengeLog(w http.ResponseWriter, r *http.Request) {
+	actor, ok := h.requireUser(w, r)
+	if !ok {
+		return
+	}
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	day, err := strconv.Atoi(r.PathValue("day"))
+	if err != nil {
+		writeError(w, r, http.StatusBadRequest, "bad day")
+		return
+	}
+	var in challenge.DayLog
+	if decode(w, r, &in) {
+		in.Day = day
+		noContent(w, r, h.Blog.SaveChallengeLog(r.Context(), actor, id, in), challengeNotFound)
+	}
 }
 
 // copyChallenge starts the caller's copy of a public challenge today, with its

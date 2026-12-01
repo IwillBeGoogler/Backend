@@ -17,34 +17,51 @@ type ChallengeRepo struct{ db *pgxpool.Pool }
 
 func NewChallengeRepo(db *pgxpool.Pool) *ChallengeRepo { return &ChallengeRepo{db: db} }
 
+// challengePauses counts the paused dates of challenge c, which move its end.
+const challengePauses = `(SELECT count(*)::int FROM challenge_skip_days z WHERE z.challenge_id = c.id AND z.kind = 'pause')`
+
+// notPaused holds when date is not a paused date of challenge c.
+func notPaused(date string) string {
+	return `NOT EXISTS (SELECT 1 FROM challenge_skip_days z WHERE z.challenge_id = c.id AND z.kind = 'pause' AND z.date = ` + date + `)`
+}
+
 // challengeCounted holds for a post p that counts towards challenge c.
 // 300 is challenge.MinChars.
-const challengeCounted = `p.user_id = c.user_id AND p.status = 'published' AND char_length(p.body) >= 300
-	AND (p.published_at AT TIME ZONE c.timezone)::date BETWEEN c.start_date AND c.start_date + c.days - 1`
+var challengeCounted = `p.user_id = c.user_id AND p.status = 'published' AND char_length(p.body) >= 300
+	AND (p.published_at AT TIME ZONE c.timezone)::date BETWEEN c.start_date AND c.start_date + c.days - 1 + ` + challengePauses + `
+	AND ` + notPaused(`(p.published_at AT TIME ZONE c.timezone)::date`)
 
-const challengeCols = `c.id, c.user_id, u.username, c.title, c.description, c.days, c.visibility, c.timezone, c.start_date::text,
-	(SELECT count(*) FROM (SELECT (p.published_at AT TIME ZONE c.timezone)::date FROM challenge_posts cp
-		JOIN posts p ON p.id = cp.post_id WHERE cp.challenge_id = c.id AND ` + challengeCounted + `
-		UNION SELECT k.date FROM challenge_checked_days k WHERE k.challenge_id = c.id) counted),
-	c.created_at, c.updated_at, c.reminders, to_char(c.remind_at, 'HH24:MI')`
+// challengeDates selects the counted dates of challenge c: stories and passed
+// checklists.
+var challengeDates = `SELECT (p.published_at AT TIME ZONE c.timezone)::date FROM challenge_posts cp
+	JOIN posts p ON p.id = cp.post_id WHERE cp.challenge_id = c.id AND ` + challengeCounted + `
+	UNION SELECT k.date FROM challenge_checked_days k WHERE k.challenge_id = c.id
+	AND k.date BETWEEN c.start_date AND c.start_date + c.days - 1 + ` + challengePauses + ` AND ` + notPaused(`k.date`)
+
+var challengeCols = `c.id, c.user_id, u.username, c.title, c.description, c.days, c.visibility, c.timezone, c.start_date::text,
+	(SELECT count(*) FROM (` + challengeDates + `) counted),
+	c.created_at, c.updated_at, c.reminders, to_char(c.remind_at, 'HH24:MI'),
+	COALESCE((SELECT jsonb_agg(jsonb_build_object('date', s.date, 'kind', s.kind) ORDER BY s.date)
+		FROM challenge_skip_days s WHERE s.challenge_id = c.id), '[]'),
+	c.in_catalog, (SELECT count(*) FROM challenges d WHERE d.copied_from = c.id)`
 
 const challengeFrom = ` FROM challenges c JOIN users u ON u.id = c.user_id AND u.deleted_at IS NULL `
 
 // challengeRunning holds while the last day is not over at the time in param.
 func challengeRunning(param string) string {
-	return `(` + param + `::timestamptz AT TIME ZONE c.timezone)::date < c.start_date + c.days`
+	return `(` + param + `::timestamptz AT TIME ZONE c.timezone)::date < c.start_date + c.days + ` + challengePauses
 }
 
 func scanChallenge(row pgx.Row, extra ...any) (challenge.Challenge, error) {
 	var c challenge.Challenge
 	dest := append([]any{&c.ID, &c.UserID, &c.Author, &c.Title, &c.Description, &c.Days, &c.Visibility, &c.Timezone,
 		&c.StartDate, &c.DaysDone, &c.CreatedAt, &c.UpdatedAt,
-		&c.Reminders, &c.RemindAt}, extra...)
+		&c.Reminders, &c.RemindAt, &c.Skips, &c.InCatalog, &c.CopyCount}, extra...)
 	return c, notFound(row.Scan(dest...))
 }
 
-// Create locks per user, so concurrent creates cannot pass the limit. The
-// start date is computed by Postgres, which also rejects zones it lacks (one
+// Create locks per user, so concurrent creates cannot pass the limit. A
+// missing start date is computed by Postgres, which also rejects zones it lacks (one
 // stored unknown zone would break every list query).
 func (r *ChallengeRepo) Create(ctx context.Context, userID int, in challenge.Input, now time.Time) (challenge.Challenge, error) {
 	return r.create(ctx, userID, nil, in, now)
@@ -70,8 +87,8 @@ func (r *ChallengeRepo) create(ctx context.Context, userID int, source *int, in 
 			return challenge.ErrTooManyActive
 		}
 		err := tx.QueryRow(ctx, `INSERT INTO challenges (user_id, title, description, days, visibility, timezone, start_date, copied_from)
-			VALUES ($1, $2, $3, $4, $5, $6, ($7::timestamptz AT TIME ZONE $6)::date, $8) RETURNING id`,
-			userID, in.Title, in.Description, in.Days, in.Visibility, in.Timezone, now, source).Scan(&id)
+			VALUES ($1, $2, $3, $4, $5, $6, COALESCE(NULLIF($9, '')::date, ($7::timestamptz AT TIME ZONE $6)::date), $8) RETURNING id`,
+			userID, in.Title, in.Description, in.Days, in.Visibility, in.Timezone, now, source, in.StartDate).Scan(&id)
 		switch {
 		case pgCode(err) == "22023": // invalid_parameter_value: unknown time zone
 			return challenge.ErrBadTimezone
@@ -100,9 +117,24 @@ func (r *ChallengeRepo) OfPost(ctx context.Context, postID int) (challenge.Chall
 }
 
 func (r *ChallengeRepo) Update(ctx context.Context, id int, in challenge.Input) (challenge.Challenge, error) {
-	if err := execOne(ctx, r.db, `UPDATE challenges SET title = $2, description = $3, visibility = $4,
-			reminders = COALESCE($5, reminders), remind_at = COALESCE(NULLIF($6, '')::time, remind_at), updated_at = now()
-		WHERE id = $1`, id, in.Title, in.Description, in.Visibility, in.Reminders, in.RemindAt); err != nil {
+	err := pgx.BeginFunc(ctx, r.db, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `UPDATE challenges SET title = $2, description = $3, visibility = $4,
+				reminders = COALESCE($5, reminders), remind_at = COALESCE(NULLIF($6, '')::time, remind_at),
+				start_date = COALESCE(NULLIF($7, '')::date, start_date),
+				in_catalog = $4 = 'public' AND COALESCE($8, in_catalog), updated_at = now()
+			WHERE id = $1`, id, in.Title, in.Description, in.Visibility, in.Reminders, in.RemindAt, in.StartDate, in.InCatalog)
+		switch {
+		case err != nil:
+			return err
+		case tag.RowsAffected() == 0:
+			return domain.ErrNotFound
+		case in.StartDate == "":
+			return nil
+		}
+		_, err = tx.Exec(ctx, `DELETE FROM challenge_skip_days WHERE challenge_id = $1`, id)
+		return err
+	})
+	if err != nil {
 		return challenge.Challenge{}, err
 	}
 	return r.Get(ctx, id)
@@ -211,7 +243,8 @@ func (r *ChallengeRepo) Unlink(ctx context.Context, id, postID int) error {
 }
 
 func (r *ChallengeRepo) Days(ctx context.Context, id int) ([]challenge.Day, error) {
-	rows, err := r.db.Query(ctx, `SELECT DISTINCT ON (d) d::text, d - c.start_date + 1, p.id, p.title, p.slug, u.username
+	rows, err := r.db.Query(ctx, `SELECT DISTINCT ON (d) d::text, d - c.start_date + 1 - (SELECT count(*)::int FROM challenge_skip_days z
+			WHERE z.challenge_id = c.id AND z.kind = 'pause' AND z.date < d), p.id, p.title, p.slug, u.username
 		FROM challenges c
 		JOIN users u ON u.id = c.user_id
 		JOIN challenge_posts cp ON cp.challenge_id = c.id
@@ -305,19 +338,16 @@ func (r *ChallengeRepo) PurgeSent(ctx context.Context, before time.Time) error {
 
 func (r *ChallengeRepo) ReminderCandidates(ctx context.Context, now time.Time) ([]challenge.Candidate, error) {
 	rows, err := r.db.Query(ctx, `SELECT c.id, c.user_id, c.timezone, to_char(c.remind_at, 'HH24:MI'), c.start_date::text,
-			ARRAY(SELECT DISTINCT (p.published_at AT TIME ZONE c.timezone)::date::text FROM challenge_posts cp
-				JOIN posts p ON p.id = cp.post_id WHERE cp.challenge_id = c.id AND `+challengeCounted+`
-				AND (p.published_at AT TIME ZONE c.timezone)::date >= ($1::timestamptz AT TIME ZONE c.timezone)::date - $2::int
-				UNION SELECT k.date::text FROM challenge_checked_days k WHERE k.challenge_id = c.id
-				AND k.date >= ($1::timestamptz AT TIME ZONE c.timezone)::date - $2::int)`+
-		challengeFrom+`WHERE c.reminders AND `+challengeRunning("$1")+` ORDER BY c.user_id, c.remind_at, c.id`,
-		now, challenge.NudgeWindow)
+			ARRAY(SELECT x.d::text FROM (`+challengeDates+`) x(d) ORDER BY x.d),
+			COALESCE((SELECT jsonb_agg(jsonb_build_object('date', s.date, 'kind', s.kind))
+				FROM challenge_skip_days s WHERE s.challenge_id = c.id), '[]')`+
+		challengeFrom+`WHERE c.reminders AND `+challengeRunning("$1")+` ORDER BY c.user_id, c.remind_at, c.id`, now)
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (challenge.Candidate, error) {
 		var c challenge.Candidate
-		err := row.Scan(&c.ChallengeID, &c.UserID, &c.Timezone, &c.RemindAt, &c.StartDate, &c.Done)
+		err := row.Scan(&c.ChallengeID, &c.UserID, &c.Timezone, &c.RemindAt, &c.StartDate, &c.Done, &c.Skips)
 		return c, err
 	})
 }
@@ -396,7 +426,8 @@ func (r *ChallengeRepo) Untick(ctx context.Context, id, userID, day int, key str
 
 func (r *ChallengeRepo) CheckedDates(ctx context.Context, id int) ([]string, error) {
 	rows, err := r.db.Query(ctx, `SELECT k.date::text FROM challenge_checked_days k JOIN challenges c ON c.id = k.challenge_id
-		WHERE k.challenge_id = $1 AND k.date BETWEEN c.start_date AND c.start_date + c.days - 1 ORDER BY k.date`, id)
+		WHERE k.challenge_id = $1 AND k.date BETWEEN c.start_date AND c.start_date + c.days - 1 + `+challengePauses+`
+			AND `+notPaused(`k.date`)+` ORDER BY k.date`, id)
 	if err != nil {
 		return nil, err
 	}
@@ -432,4 +463,32 @@ func (r *ChallengeRepo) CountCopies(ctx context.Context, id int) (int, error) {
 	var n int
 	err := r.db.QueryRow(ctx, `SELECT count(*)`+challengeFrom+`WHERE c.copied_from = $1`, id).Scan(&n)
 	return n, err
+}
+
+func (r *ChallengeRepo) DayLogs(ctx context.Context, id int) ([]challenge.DayLog, error) {
+	rows, err := r.db.Query(ctx, `SELECT day, note, minutes, proof_url FROM challenge_day_logs
+		WHERE challenge_id = $1 ORDER BY day`, id)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (challenge.DayLog, error) {
+		var l challenge.DayLog
+		err := row.Scan(&l.Day, &l.Note, &l.Minutes, &l.ProofURL)
+		return l, err
+	})
+}
+
+func (r *ChallengeRepo) SaveDayLog(ctx context.Context, id int, l challenge.DayLog) error {
+	if l.Empty() {
+		_, err := r.db.Exec(ctx, `DELETE FROM challenge_day_logs WHERE challenge_id = $1 AND day = $2`, id, l.Day)
+		return err
+	}
+	_, err := r.db.Exec(ctx, `INSERT INTO challenge_day_logs (challenge_id, day, note, minutes, proof_url)
+		VALUES ($1, $2, $3, $4, $5) ON CONFLICT (challenge_id, day) DO UPDATE
+		SET note = EXCLUDED.note, minutes = EXCLUDED.minutes, proof_url = EXCLUDED.proof_url, updated_at = now()`,
+		id, l.Day, l.Note, l.Minutes, l.ProofURL)
+	if pgCode(err) == pgForeignKeyViolation { // deleted meanwhile
+		return domain.ErrNotFound
+	}
+	return err
 }

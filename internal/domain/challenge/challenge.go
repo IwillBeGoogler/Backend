@@ -4,7 +4,6 @@ package challenge
 
 import (
 	"context"
-	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -15,8 +14,10 @@ import (
 const (
 	MinDays   = 7
 	MaxDays   = 365
-	MaxActive = 3   // running challenges per user
-	MinChars  = 300 // shortest post body that counts as a day
+	MaxActive = 3 // running challenges per user
+	// MaxStartAhead is how many days ahead a challenge may be scheduled.
+	MaxStartAhead = 365
+	MinChars      = 300 // shortest post body that counts as a day
 
 	maxTitle       = 120
 	maxDescription = 1000
@@ -33,6 +34,9 @@ var (
 	ErrEnded         = domain.Invalid("challenge has ended")
 	ErrNotOwnPost    = domain.Invalid("post must belong to the challenge owner")
 	ErrBadTimezone   = domain.Invalid("timezone must be an IANA zone name")
+	ErrBadStartDate  = domain.Invalid("start date must be between today and a year ahead")
+	ErrStarted       = domain.Invalid("start date cannot change once a day is done")
+	ErrFutureDay     = domain.Invalid("a future day cannot be ticked yet")
 )
 
 // Challenge is the stored aggregate. Dates are "YYYY-MM-DD" in Timezone.
@@ -51,6 +55,12 @@ type Challenge struct {
 	UpdatedAt   time.Time `json:"updated_at"`
 	// PostIDs are all linked posts, drafts too; only on the owner's own list.
 	PostIDs []int `json:"post_ids,omitempty"`
+	// Skips are the rest and paused dates, in order.
+	Skips []Skip `json:"skips"`
+	// InCatalog lists a public challenge with a plan in the catalog.
+	InCatalog bool `json:"in_catalog"`
+	// CopyCount counts the challenges copied from this one.
+	CopyCount int `json:"copy_count"`
 	// Reminder settings are private: Detail shows them to the owner only.
 	Reminders bool   `json:"-"`
 	RemindAt  string `json:"-"` // "HH:MM" in Timezone
@@ -63,7 +73,11 @@ type Input struct {
 	Days        int    `json:"days"`
 	Visibility  string `json:"visibility"` // "public" (default) or "private"
 	Timezone    string `json:"timezone"`   // IANA name, e.g. "Asia/Tashkent"
+	// StartDate "YYYY-MM-DD" in Timezone; empty means today on create and
+	// unchanged on update.
+	StartDate string `json:"start_date,omitempty"`
 	// Update only; left out keeps the current value.
+	InCatalog *bool  `json:"in_catalog,omitempty"`
 	Reminders *bool  `json:"reminders,omitempty"`
 	RemindAt  string `json:"remind_at,omitempty"` // "HH:MM"
 }
@@ -100,6 +114,20 @@ func (in Input) Normalize() (Input, error) {
 	return in, nil
 }
 
+// CheckStart reports whether a challenge may be scheduled to start on date:
+// from today in the zone up to MaxStartAhead days later.
+func CheckStart(date, timezone string, now time.Time) error {
+	if _, err := time.Parse(dateLayout, date); err != nil {
+		return ErrBadStartDate
+	}
+	today := Today(timezone, now)
+	t, err := time.Parse(dateLayout, today)
+	if err != nil || date < today || date > t.AddDate(0, 0, MaxStartAhead).Format(dateLayout) {
+		return ErrBadStartDate
+	}
+	return nil
+}
+
 // Today is the calendar date at now in the zone (UTC if the zone is unknown).
 func Today(timezone string, now time.Time) string {
 	loc, err := time.LoadLocation(timezone)
@@ -127,12 +155,24 @@ type Stats struct {
 	Today         int    `json:"today"` // today's day number; 0 outside the challenge
 	Ended         bool   `json:"ended"`
 	EndDate       string `json:"end_date"` // last day, inclusive
+	// Paused is true while today is paused; Today then stays on the last day
+	// before the pause.
+	Paused bool `json:"paused"`
+	// Frozen are the missed dates a freeze covered; Freezes are still held.
+	Frozen  []string `json:"frozen"`
+	Freezes int      `json:"freezes_available"`
 }
 
-// Compute derives the stats from the counted dates. The current streak counts
-// back from today, or from yesterday while today is not done yet. Dates outside
-// the challenge and duplicates are ignored.
+// Compute is ComputeSkips without skipped dates.
 func Compute(start string, days int, done []string, today string) Stats {
+	return ComputeSkips(start, days, done, nil, today)
+}
+
+// ComputeSkips derives the stats from the counted dates. A rest day, a pause
+// and a day covered by a freeze keep a streak alive without adding to it. The
+// current streak stands while today is not done yet. Dates outside the
+// challenge, duplicates and paused dates are ignored.
+func ComputeSkips(start string, days int, done []string, skips []Skip, today string) Stats {
 	first, err := time.Parse(dateLayout, start)
 	if err != nil {
 		return Stats{}
@@ -142,39 +182,58 @@ func Compute(start string, days int, done []string, today string) Stats {
 		return Stats{}
 	}
 	// offsets from the start date; both sides are UTC midnights
-	offset := func(t time.Time) int { return int(t.Sub(first) / (24 * time.Hour)) }
-	set := map[int]bool{}
-	for _, d := range done {
-		if t, err := time.Parse(dateLayout, d); err == nil {
-			if o := offset(t); o >= 0 && o < days {
-				set[o] = true
+	offset := func(date string) (int, bool) {
+		t, err := time.Parse(dateLayout, date)
+		return int(t.Sub(first) / (24 * time.Hour)), err == nil
+	}
+	skip, total := map[int]string{}, days
+	for _, s := range skips {
+		if o, ok := offset(s.Date); ok && o >= 0 {
+			skip[o] = s.Kind
+			if s.Kind == SkipPause {
+				total++
 			}
 		}
 	}
-	t := offset(now)
-	s := Stats{DaysDone: len(set), Ended: t >= days, EndDate: first.AddDate(0, 0, days-1).Format(dateLayout)}
-	if t >= 0 && t < days {
-		s.Today = t + 1
-	}
-	offsets := make([]int, 0, len(set))
-	for o := range set {
-		offsets = append(offsets, o)
-	}
-	slices.Sort(offsets)
-	run := 0
-	for i, o := range offsets {
-		if i > 0 && o == offsets[i-1]+1 {
-			run++
-		} else {
-			run = 1
+	set := map[int]bool{}
+	for _, d := range done {
+		if o, ok := offset(d); ok {
+			set[o] = true
 		}
-		s.BestStreak = max(s.BestStreak, run)
 	}
-	if !set[t] {
-		t--
+	t := int(now.Sub(first) / (24 * time.Hour))
+	s := Stats{Ended: t >= total, EndDate: first.AddDate(0, 0, total-1).Format(dateLayout), Frozen: []string{}}
+	run, earned := 0, 0
+	for o := range total {
+		switch {
+		case set[o] && skip[o] != SkipPause:
+			s.DaysDone++
+			run++
+			if earned++; earned%FreezeEvery == 0 {
+				s.Freezes = min(s.Freezes+1, MaxFreezes)
+			}
+			s.BestStreak = max(s.BestStreak, run)
+		case skip[o] != "" || o == t:
+		case o < t && run > 0 && s.Freezes > 0:
+			s.Freezes--
+			s.Frozen = append(s.Frozen, first.AddDate(0, 0, o).Format(dateLayout))
+		default:
+			run, earned = 0, 0
+		}
+		if o == t {
+			s.CurrentStreak = run
+		}
 	}
-	for ; set[t]; t-- {
-		s.CurrentStreak++
+	if t == total {
+		s.CurrentStreak = run
+	}
+	if t >= 0 && t < total {
+		s.Paused = skip[t] == SkipPause
+		for o := range t + 1 {
+			if skip[o] != SkipPause {
+				s.Today++
+			}
+		}
 	}
 	return s
 }
@@ -197,8 +256,10 @@ type Detail struct {
 	// CertificateID is the issued certificate, revoked or not.
 	CertificateID string `json:"certificate_id,omitempty"`
 	// Owner only.
-	Reminders *bool  `json:"reminders,omitempty"`
-	RemindAt  string `json:"remind_at,omitempty"`
+	Reminders *bool     `json:"reminders,omitempty"`
+	RemindAt  string    `json:"remind_at,omitempty"`
+	RestLeft  *int      `json:"rest_left_this_month,omitempty"`
+	Partners  []Partner `json:"partners,omitempty"`
 }
 
 // Source names the challenge another was copied from.
@@ -243,12 +304,14 @@ func (p Page) Paginated() (any, any) {
 // Repository returns domain.ErrNotFound for a missing challenge. "Running"
 // means the last day is not over yet at now, in the challenge's zone.
 type Repository interface {
-	// Create starts the challenge on now's date in in.Timezone; it returns
-	// ErrTooManyActive when the user already runs MaxActive.
+	// Create starts the challenge on in.StartDate, else now's date in
+	// in.Timezone; it returns ErrTooManyActive when the user already runs MaxActive.
 	Create(ctx context.Context, userID int, in Input, now time.Time) (Challenge, error)
 	Get(ctx context.Context, id int) (Challenge, error)
-	// Update changes title, description, visibility and the reminder settings
-	// (nil Reminders and empty RemindAt keep them).
+	// Update changes title, description, visibility, the start date, the
+	// catalog flag and the reminder settings (nil flags and empty dates and
+	// times keep them). A new start date drops the skipped dates, a private
+	// challenge leaves the catalog.
 	Update(ctx context.Context, id int, in Input) (Challenge, error)
 	Delete(ctx context.Context, id int) error
 	// ListPublicActive lists public running challenges, newest start first.
@@ -304,6 +367,19 @@ type Repository interface {
 	// public may see.
 	CopiedFrom(ctx context.Context, id int) (Source, error)
 	CountCopies(ctx context.Context, id int) (int, error)
+
+	// DayLogs lists the owner's records in day order, notes included.
+	DayLogs(ctx context.Context, id int) ([]DayLog, error)
+	// SaveDayLog replaces one day's record; an empty one deletes it.
+	SaveDayLog(ctx context.Context, id int, l DayLog) error
+
+	// ChangeSkips adds the dates change returns, given the challenge locked
+	// against other changes; a paused date replaces a rest day.
+	ChangeSkips(ctx context.Context, id int, change func(Challenge) ([]Skip, error)) error
+	// RemoveRest deletes a rest day; not found when date is none.
+	RemoveRest(ctx context.Context, id int, date string) error
+
+	SocialRepository
 
 	// Claim takes a send-once key; false if it was already taken.
 	Claim(ctx context.Context, key string) (bool, error)

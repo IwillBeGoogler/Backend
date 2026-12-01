@@ -17,6 +17,8 @@ const (
 	TargetUser    TargetType = "user"
 	// TargetDiagram names a diagram file by TargetFileID (TargetID is 0).
 	TargetDiagram TargetType = "diagram"
+	// TargetChallengeComment is a comment under a challenge day.
+	TargetChallengeComment TargetType = "challenge_comment"
 )
 
 type Reason string
@@ -45,14 +47,17 @@ type Report struct {
 	TargetID   int        `json:"target_id"`
 	// TargetFileID and TargetProjectID name a diagram target; the project is
 	// empty once the file is gone.
-	TargetFileID    string       `json:"target_file_id,omitempty"`
-	TargetProjectID string       `json:"target_project_id,omitempty"`
-	Reason          Reason       `json:"reason"`
-	Note            string       `json:"note"`
-	Status          ReportStatus `json:"status"`
-	ResolvedBy      int          `json:"resolved_by"`
-	ResolvedAt      *time.Time   `json:"resolved_at,omitempty"`
-	CreatedAt       time.Time    `json:"created_at"`
+	TargetFileID    string `json:"target_file_id,omitempty"`
+	TargetProjectID string `json:"target_project_id,omitempty"`
+	// TargetChallengeID and TargetText show a reported challenge comment.
+	TargetChallengeID int          `json:"target_challenge_id,omitempty"`
+	TargetText        string       `json:"target_text,omitempty"`
+	Reason            Reason       `json:"reason"`
+	Note              string       `json:"note"`
+	Status            ReportStatus `json:"status"`
+	ResolvedBy        int          `json:"resolved_by"`
+	ResolvedAt        *time.Time   `json:"resolved_at,omitempty"`
+	CreatedAt         time.Time    `json:"created_at"`
 	// Reports is how many open reports the same target has.
 	Reports int `json:"reports"`
 }
@@ -66,13 +71,13 @@ type Page struct {
 
 const maxNote = 1000
 
-// New validates input and builds an unsaved open report on a post, comment
-// or user.
+// New validates input and builds an unsaved open report on a post, comment,
+// challenge comment or user.
 func New(reporterID int, t TargetType, targetID int, reason Reason, note string) (Report, error) {
 	switch t {
-	case TargetPost, TargetComment, TargetUser:
+	case TargetPost, TargetComment, TargetUser, TargetChallengeComment:
 	default:
-		return Report{}, domain.Invalid("target_type: post, comment, user or diagram")
+		return Report{}, domain.Invalid("target_type: post, comment, user, challenge_comment or diagram")
 	}
 	if targetID <= 0 {
 		return Report{}, domain.Invalid("bad target_id")

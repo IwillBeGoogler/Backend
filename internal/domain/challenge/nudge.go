@@ -15,9 +15,6 @@ const (
 	silentAfter = 3 // missed days before the nudge turns to "silent"
 	giveUpAfter = 7 // missed days after which reminders stop until a post
 
-	// NudgeWindow is how many days back a Candidate's counted dates must
-	// reach to judge giveUpAfter missed days.
-	NudgeWindow = giveUpAfter + 1
 	// Variants is how many wordings each message has.
 	Variants = 4
 )
@@ -25,8 +22,8 @@ const (
 // Milestones are the counted-day totals worth announcing.
 var Milestones = []int{7, 30, 50, 100}
 
-// Candidate is a challenge that may be due a reminder. Done holds at least
-// the counted dates of the last NudgeWindow days.
+// Candidate is a challenge that may be due a reminder, with all its counted
+// dates.
 type Candidate struct {
 	ChallengeID int
 	UserID      int
@@ -34,6 +31,7 @@ type Candidate struct {
 	RemindAt    string // "HH:MM"
 	StartDate   string
 	Done        []string
+	Skips       []Skip
 }
 
 // Due reports whether the reminder time has passed in the challenge's zone.
@@ -47,10 +45,12 @@ func (c Candidate) Due(now time.Time) bool {
 	return now.In(loc).Format(clockLayout) >= min(c.RemindAt, "23:50")
 }
 
-// NudgeKind picks the reminder for today, or "" for none.
-func NudgeKind(today, start string, done []string) string {
+// NudgeKind picks the reminder for today, or "" for none. Skipped dates are
+// neither reminded about nor counted as missed.
+func NudgeKind(today, start string, done []string, skips ...Skip) string {
 	now, err := time.Parse(dateLayout, today)
-	if err != nil || today < start || slices.Contains(done, today) {
+	skipped := func(d string) bool { return slices.ContainsFunc(skips, func(s Skip) bool { return s.Date == d }) }
+	if err != nil || today < start || slices.Contains(done, today) || skipped(today) {
 		return ""
 	}
 	first, err := time.Parse(dateLayout, start)
@@ -64,9 +64,15 @@ func NudgeKind(today, start string, done []string) string {
 		}
 	}
 	// missed counts the whole days without a post before today.
-	missed := int(now.Sub(first) / (24 * time.Hour))
+	from := first
 	if t, err := time.Parse(dateLayout, last); err == nil {
-		missed = int(now.Sub(t)/(24*time.Hour)) - 1
+		from = t.AddDate(0, 0, 1)
+	}
+	missed := 0
+	for d := from; d.Before(now); d = d.AddDate(0, 0, 1) {
+		if !skipped(d.Format(dateLayout)) {
+			missed++
+		}
 	}
 	switch {
 	case missed >= giveUpAfter:
@@ -77,6 +83,30 @@ func NudgeKind(today, start string, done []string) string {
 		return NudgeBroken
 	}
 	return NudgeEvening
+}
+
+// MissedYesterday reports whether the day before today was expected and not
+// done: not skipped and not covered by a freeze.
+func (c Candidate) MissedYesterday(today string) bool {
+	t, err := time.Parse(dateLayout, today)
+	if err != nil {
+		return false
+	}
+	y := t.AddDate(0, 0, -1).Format(dateLayout)
+	if y < c.StartDate || slices.Contains(c.Done, y) || slices.ContainsFunc(c.Skips, func(s Skip) bool { return s.Date == y }) {
+		return false
+	}
+	return !slices.Contains(ComputeSkips(c.StartDate, MaxDays, c.Done, c.Skips, today).Frozen, y)
+}
+
+// Kind picks today's reminder like NudgeKind, without calling a streak broken
+// when a freeze kept it.
+func (c Candidate) Kind(today string) string {
+	kind := NudgeKind(today, c.StartDate, c.Done, c.Skips...)
+	if kind == NudgeBroken && !c.MissedYesterday(today) {
+		return NudgeEvening
+	}
+	return kind
 }
 
 // Variant picks a message wording from the date: stable within a day.

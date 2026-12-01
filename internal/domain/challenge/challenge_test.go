@@ -1,6 +1,7 @@
 package challenge
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -65,11 +66,12 @@ func TestCompute(t *testing.T) {
 		{"before start", nil, "2026-02-01", Stats{EndDate: end}},
 	}
 	for _, c := range cases {
-		if got := Compute(start, 10, c.done, c.today); got != c.want {
+		c.want.Frozen = []string{}
+		if got := Compute(start, 10, c.done, c.today); !reflect.DeepEqual(got, c.want) {
 			t.Errorf("%s: %+v, want %+v", c.name, got, c.want)
 		}
 	}
-	if (Compute("x", 10, nil, start) != Stats{}) || (Compute(start, 10, nil, "x") != Stats{}) {
+	if !reflect.DeepEqual(Compute("x", 10, nil, start), Stats{}) || !reflect.DeepEqual(Compute(start, 10, nil, "x"), Stats{}) {
 		t.Error("bad dates")
 	}
 }

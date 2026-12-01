@@ -150,7 +150,8 @@ func (t *Telegram) HandleUpdate(ctx context.Context, u telegram.Update) error {
 
 func challengeNotification(n social.NotificationType) bool {
 	switch n {
-	case social.NotifyChallengeDay, social.NotifyChallengeMilestone, social.NotifyChallengePraise, social.NotifyChallengeNudge:
+	case social.NotifyChallengeDay, social.NotifyChallengeMilestone, social.NotifyChallengePraise, social.NotifyChallengeNudge,
+		social.NotifyChallengePartner, social.NotifyChallengeComment:
 		return true
 	}
 	return false
@@ -218,6 +219,10 @@ func challengeText(lang string, m TelegramMessage) string {
 	switch {
 	case m.Type == social.NotifyChallengeDay:
 		key = "day"
+	case m.Type == social.NotifyChallengePartner:
+		key = "partner"
+	case m.Type == social.NotifyChallengeComment:
+		key = "comment"
 	case m.Type == social.NotifyChallengeMilestone && m.Actor != "":
 		key = "milestone"
 	case m.Type == social.NotifyChallengeMilestone:

@@ -35,6 +35,8 @@ const (
 	NotifyChallengeMilestone NotificationType = "challenge_milestone" // a challenge reached a milestone
 	NotifyChallengePraise    NotificationType = "challenge_praise"    // you wrote today's post
 	NotifyChallengeNudge     NotificationType = "challenge_nudge"     // reminder to write
+	NotifyChallengePartner   NotificationType = "challenge_partner"   // your partner missed a day
+	NotifyChallengeComment   NotificationType = "challenge_comment"   // a comment under your day
 )
 
 // Diagram reports whether t is one of the diagram notification types.

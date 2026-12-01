@@ -71,6 +71,12 @@ func (b *Blog) reportTarget(ctx context.Context, actor user.User, r report.Repor
 			return err
 		}
 		ownerID = c.UserID
+	case report.TargetChallengeComment:
+		c, err := b.visibleDayComment(ctx, actor.ID, r.TargetID)
+		if err != nil {
+			return err
+		}
+		ownerID = c.UserID
 	case report.TargetUser:
 		u, err := b.Users.GetByID(ctx, r.TargetID)
 		if err != nil {
@@ -145,13 +151,15 @@ func (b *Blog) removeReported(ctx context.Context, actor user.User, r report.Rep
 		err = b.DeletePost(ctx, actor, r.TargetID)
 	case report.TargetComment:
 		err = b.DeleteComment(ctx, actor, r.TargetID)
+	case report.TargetChallengeComment:
+		err = b.DeleteDayComment(ctx, actor, r.TargetID)
 	case report.TargetDiagram:
 		if b.Diagrams == nil {
 			return nil
 		}
 		err = b.Diagrams.AdminDeleteFile(ctx, actor.ID, r.TargetFileID)
 	default:
-		return domain.Invalid("remove_content works for posts, comments and diagrams")
+		return domain.Invalid("remove_content works for posts, comments, challenge comments and diagrams")
 	}
 	if errors.Is(err, domain.ErrNotFound) {
 		return nil // already gone

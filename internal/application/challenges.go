@@ -31,6 +31,11 @@ func (b *Blog) CreateChallenge(ctx context.Context, actor user.User, in challeng
 		return challenge.Challenge{}, err
 	}
 	now := b.now()
+	if in.StartDate != "" {
+		if err := challenge.CheckStart(in.StartDate, in.Timezone, now); err != nil {
+			return challenge.Challenge{}, err
+		}
+	}
 	n, err := b.Challenges.CountActive(ctx, actor.ID, now)
 	if err != nil {
 		return challenge.Challenge{}, err
@@ -132,7 +137,7 @@ func (b *Blog) GetChallenge(ctx context.Context, id, viewerID int) (challenge.De
 		checked = []string{}
 	}
 	done := doneDates(days, checked)
-	stats := challenge.Compute(c.StartDate, c.Days, done, challenge.Today(c.Timezone, b.now()))
+	stats := c.Progress(done, b.now())
 	d := challenge.Detail{Challenge: c, Stats: stats, Entries: days, Checked: checked}
 	if d.Copies, err = b.Challenges.CountCopies(ctx, id); err != nil {
 		return challenge.Detail{}, err
@@ -166,11 +171,17 @@ func (b *Blog) GetChallenge(ctx context.Context, id, viewerID int) (challenge.De
 	}
 	if viewerID == c.UserID {
 		d.Reminders, d.RemindAt = &c.Reminders, c.RemindAt
+		left := challenge.RestLeft(c.Skips, today)
+		d.RestLeft = &left
+		if d.Partners, err = b.partners(ctx, c); err != nil {
+			return challenge.Detail{}, err
+		}
 	}
 	return d, nil
 }
 
-// UpdateChallenge changes title, description, visibility and reminders.
+// UpdateChallenge changes title, description, visibility and reminders, and
+// reschedules a challenge with no day done.
 func (b *Blog) UpdateChallenge(ctx context.Context, id int, in challenge.Input) (challenge.Challenge, error) {
 	ctx, span := tracer.Start(ctx, "Blog.UpdateChallenge")
 	defer span.End()
@@ -182,7 +193,40 @@ func (b *Blog) UpdateChallenge(ctx context.Context, id int, in challenge.Input) 
 	if in, err = in.Normalize(); err != nil {
 		return challenge.Challenge{}, err
 	}
+	if in.StartDate == c.StartDate {
+		in.StartDate = ""
+	}
+	if in.StartDate != "" {
+		if err := b.checkReschedule(ctx, c, in.StartDate); err != nil {
+			return challenge.Challenge{}, err
+		}
+	}
+	if in.InCatalog != nil && *in.InCatalog {
+		if err := b.checkCatalog(ctx, id, in.Visibility); err != nil {
+			return challenge.Challenge{}, err
+		}
+	}
 	return b.Challenges.Update(ctx, id, in)
+}
+
+// checkReschedule allows a new start date while nothing is done. Restarting
+// an ended challenge counts towards the running limit again.
+func (b *Blog) checkReschedule(ctx context.Context, c challenge.Challenge, date string) error {
+	if c.DaysDone > 0 {
+		return challenge.ErrStarted
+	}
+	now := b.now()
+	if err := challenge.CheckStart(date, c.Timezone, now); err != nil {
+		return err
+	}
+	if !c.Progress(nil, now).Ended {
+		return nil
+	}
+	n, err := b.Challenges.CountActive(ctx, c.UserID, now)
+	if err == nil && n >= challenge.MaxActive {
+		err = challenge.ErrTooManyActive
+	}
+	return err
 }
 
 // ChallengePlan returns the plan with the owner's and the viewer's ticks.
@@ -251,6 +295,11 @@ func (b *Blog) TickPlanItem(ctx context.Context, actor user.User, id, day int, k
 		return domain.Invalid("bad item key")
 	}
 	if done {
+		today := c.Progress(nil, b.now())
+		// a tick made ahead would never count on its day
+		if actor.ID == c.UserID && !today.Ended && day > today.Today {
+			return challenge.ErrFutureDay
+		}
 		ok, err := b.Challenges.PlanItemExists(ctx, id, day, key)
 		if err != nil {
 			return err
@@ -272,7 +321,7 @@ func (b *Blog) TickPlanItem(ctx context.Context, actor user.User, id, day int, k
 // today's plan day count, so past days cannot be filled in later.
 func (b *Blog) passByChecklist(ctx context.Context, c challenge.Challenge, actorID, day int) error {
 	today := challenge.Today(c.Timezone, b.now())
-	if actorID != c.UserID || challenge.Compute(c.StartDate, c.Days, nil, today).Today != day {
+	if s := c.Progress(nil, b.now()); actorID != c.UserID || s.Paused || s.Today != day {
 		return nil
 	}
 	passed, err := b.Challenges.SyncCheckedDay(ctx, c.ID, actorID, day, today)
@@ -312,7 +361,7 @@ func (b *Blog) LinkChallengePost(ctx context.Context, actor user.User, id, postI
 	if err != nil {
 		return err
 	}
-	if challenge.Compute(c.StartDate, c.Days, nil, challenge.Today(c.Timezone, b.now())).Ended {
+	if c.Progress(nil, b.now()).Ended {
 		return challenge.ErrEnded
 	}
 	p, err := b.Posts.Get(ctx, postID, actor.ID)
@@ -438,7 +487,7 @@ func (b *Blog) CheerChallenge(ctx context.Context, actor user.User, id int) (cha
 		return none, err
 	}
 	today := challenge.Today(c.Timezone, b.now())
-	if challenge.Compute(c.StartDate, c.Days, nil, today).Ended {
+	if c.Progress(nil, b.now()).Ended {
 		return none, challenge.ErrEnded
 	}
 	if err := b.Challenges.Cheer(ctx, id, actor.ID, today); err != nil {
@@ -562,7 +611,10 @@ func (b *Blog) ChallengeReminders(ctx context.Context) error {
 			continue
 		}
 		today := challenge.Today(c.Timezone, now)
-		kind := challenge.NudgeKind(today, c.StartDate, c.Done)
+		if c.MissedYesterday(today) {
+			errs = append(errs, b.tellPartners(ctx, c, today))
+		}
+		kind := c.Kind(today)
 		if kind == "" {
 			continue
 		}
@@ -575,4 +627,56 @@ func (b *Blog) ChallengeReminders(ctx context.Context) error {
 	}
 	errs = append(errs, b.Challenges.PurgeSent(ctx, now.Add(-sentKeep)))
 	return errors.Join(errs...)
+}
+
+// ChallengeLogs lists the day records. Notes are removed for everyone but the
+// owner, moderators included.
+func (b *Blog) ChallengeLogs(ctx context.Context, id, viewerID int) ([]challenge.DayLog, error) {
+	ctx, span := tracer.Start(ctx, "Blog.ChallengeLogs")
+	defer span.End()
+	c, err := b.Challenges.Get(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if !b.canSee(ctx, c, viewerID) {
+		return nil, domain.ErrNotFound
+	}
+	logs, err := b.Challenges.DayLogs(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	out := []challenge.DayLog{}
+	for _, l := range logs {
+		if viewerID != c.UserID {
+			l.Note = ""
+		}
+		if !l.Empty() {
+			out = append(out, l)
+		}
+	}
+	return out, nil
+}
+
+// SaveChallengeLog replaces the record of a day that has begun. Only the owner
+// may write it.
+func (b *Blog) SaveChallengeLog(ctx context.Context, actor user.User, id int, l challenge.DayLog) error {
+	ctx, span := tracer.Start(ctx, "Blog.SaveChallengeLog")
+	defer span.End()
+	c, err := b.Challenges.Get(ctx, id)
+	switch {
+	case err != nil:
+		return err
+	case !b.canSee(ctx, c, actor.ID):
+		return domain.ErrNotFound
+	case c.UserID != actor.ID:
+		return domain.ErrForbidden
+	}
+	today := c.Progress(nil, b.now())
+	if l.Day < 1 || l.Day > c.Days || !today.Ended && l.Day > today.Today {
+		return domain.Invalid("this day has not begun")
+	}
+	if l, err = l.Normalize(); err != nil {
+		return err
+	}
+	return b.Challenges.SaveDayLog(ctx, id, l)
 }

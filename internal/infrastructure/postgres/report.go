@@ -16,15 +16,17 @@ func NewReportRepo(db *pgxpool.Pool) *ReportRepo { return &ReportRepo{db: db} }
 
 const reportCols = `r.id, r.reporter_id, COALESCE(u.username, ''), r.target_type, r.target_id, r.target_file_id, COALESCE(df.project_id, ''), r.reason, r.note,
 	r.status, COALESCE(r.resolved_by, 0), r.resolved_at, r.created_at,
-	(SELECT count(*) FROM reports o WHERE o.target_type = r.target_type AND o.target_id = r.target_id AND o.target_file_id = r.target_file_id AND o.status = 'open')`
+	(SELECT count(*) FROM reports o WHERE o.target_type = r.target_type AND o.target_id = r.target_id AND o.target_file_id = r.target_file_id AND o.status = 'open'),
+	COALESCE(dc.challenge_id, 0), COALESCE(dc.body, '')`
 
 const reportFrom = ` FROM reports r LEFT JOIN users u ON u.id = r.reporter_id
-	LEFT JOIN dg_files df ON r.target_type = 'diagram' AND df.id = r.target_file_id`
+	LEFT JOIN dg_files df ON r.target_type = 'diagram' AND df.id = r.target_file_id
+	LEFT JOIN challenge_day_comments dc ON r.target_type = 'challenge_comment' AND dc.id = r.target_id`
 
 func scanReport(row pgx.Row, extra ...any) (report.Report, error) {
 	var r report.Report
 	dest := append([]any{&r.ID, &r.ReporterID, &r.Reporter, &r.TargetType, &r.TargetID, &r.TargetFileID, &r.TargetProjectID, &r.Reason, &r.Note,
-		&r.Status, &r.ResolvedBy, &r.ResolvedAt, &r.CreatedAt, &r.Reports}, extra...)
+		&r.Status, &r.ResolvedBy, &r.ResolvedAt, &r.CreatedAt, &r.Reports, &r.TargetChallengeID, &r.TargetText}, extra...)
 	return r, notFound(row.Scan(dest...))
 }
 
