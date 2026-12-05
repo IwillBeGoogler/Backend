@@ -37,6 +37,7 @@ var (
 	ErrBadStartDate  = domain.Invalid("start date must be between today and a year ahead")
 	ErrStarted       = domain.Invalid("start date cannot change once a day is done")
 	ErrFutureDay     = domain.Invalid("a future day cannot be ticked yet")
+	ErrPostDay       = domain.Invalid("a post fills a day of the challenge from its start to today, not a paused one")
 )
 
 // Challenge is the stored aggregate. Dates are "YYYY-MM-DD" in Timezone.
@@ -145,7 +146,14 @@ type Day struct {
 	Title  string `json:"title"`
 	Slug   string `json:"slug"`
 	Author string `json:"author"`
+	// PublishedOn is the post's publish date in the challenge's timezone;
+	// Late is true when it is after Date (a missed day filled afterwards).
+	PublishedOn string `json:"-"`
+	Late        bool   `json:"late,omitempty"`
 }
+
+// IsLate reports whether the post was published after the day it fills.
+func (d Day) IsLate() bool { return d.PublishedOn > d.Date }
 
 // Stats is the progress on a given date.
 type Stats struct {
@@ -323,7 +331,8 @@ type Repository interface {
 	CountActive(ctx context.Context, userID int, now time.Time) (int, error)
 	// Link adds the post; linking it again to the same challenge is a no-op,
 	// to another one is domain.ErrConflict.
-	Link(ctx context.Context, id, postID int) error
+	// day is the date the post fills; "" means its publish date.
+	Link(ctx context.Context, id, postID int, day string) error
 	Unlink(ctx context.Context, id, postID int) error
 	// Days lists the counted days in date order.
 	Days(ctx context.Context, id int) ([]Day, error)

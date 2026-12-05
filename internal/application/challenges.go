@@ -84,6 +84,9 @@ func (b *Blog) CopyChallenge(ctx context.Context, actor user.User, id int, in ch
 func doneDates(days []challenge.Day, checked []string) []string {
 	done := slices.Clone(checked)
 	for _, d := range days {
+		if d.Late {
+			continue
+		}
 		done = append(done, d.Date)
 	}
 	slices.Sort(done)
@@ -353,8 +356,9 @@ func (b *Blog) DeleteChallenge(ctx context.Context, id int) error {
 }
 
 // LinkChallengePost adds one of the owner's posts (drafts too) to a running
-// challenge.
-func (b *Blog) LinkChallengePost(ctx context.Context, actor user.User, id, postID int) error {
+// challenge. day is the day it fills ("" for its publish date); a past day
+// filled afterwards shows as late.
+func (b *Blog) LinkChallengePost(ctx context.Context, actor user.User, id, postID int, day string) error {
 	ctx, span := tracer.Start(ctx, "Blog.LinkChallengePost")
 	defer span.End()
 	c, err := b.ownChallenge(ctx, id)
@@ -364,6 +368,9 @@ func (b *Blog) LinkChallengePost(ctx context.Context, actor user.User, id, postI
 	if c.Progress(nil, b.now()).Ended {
 		return challenge.ErrEnded
 	}
+	if err := challenge.CheckPostDay(c, day, b.now()); err != nil {
+		return err
+	}
 	p, err := b.Posts.Get(ctx, postID, actor.ID)
 	if err != nil {
 		return err
@@ -371,7 +378,7 @@ func (b *Blog) LinkChallengePost(ctx context.Context, actor user.User, id, postI
 	if p.UserID != c.UserID {
 		return challenge.ErrNotOwnPost
 	}
-	if err := b.Challenges.Link(ctx, id, postID); err != nil {
+	if err := b.Challenges.Link(ctx, id, postID, day); err != nil {
 		return err
 	}
 	if p.IsPublic() {

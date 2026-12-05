@@ -94,3 +94,16 @@ func NewPause(c Challenge, start string, n int, done []string, now time.Time) ([
 	}
 	return out, nil
 }
+
+// CheckPostDay checks that a post may fill date: "" (its publish date), or a
+// day from the start to today that is not paused.
+func CheckPostDay(c Challenge, date string, now time.Time) error {
+	if date == "" {
+		return nil
+	}
+	if _, err := time.Parse(dateLayout, date); err != nil || date < c.StartDate || date > Today(c.Timezone, now) ||
+		slices.ContainsFunc(c.Skips, func(s Skip) bool { return s.Date == date && s.Kind == SkipPause }) {
+		return ErrPostDay
+	}
+	return nil
+}

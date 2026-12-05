@@ -146,9 +146,18 @@ func (h *Handler) linkChallengePost(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if postID, ok := pathPostID(w, r); ok {
-		noContent(w, r, h.Blog.LinkChallengePost(r.Context(), actor, id, postID), "challenge or post not found")
+	postID, ok := pathPostID(w, r)
+	if !ok {
+		return
 	}
+	// Optional body {"day":"YYYY-MM-DD"}: the challenge day the post fills.
+	var in struct {
+		Day string `json:"day"`
+	}
+	if r.ContentLength != 0 && !decode(w, r, &in) {
+		return
+	}
+	noContent(w, r, h.Blog.LinkChallengePost(r.Context(), actor, id, postID, in.Day), "challenge or post not found")
 }
 
 // unlinkChallengePost removes a post from a challenge.

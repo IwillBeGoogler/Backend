@@ -28,13 +28,22 @@ func notPaused(date string) string {
 // challengeCounted holds for a post p that counts towards challenge c.
 // 300 is challenge.MinChars.
 var challengeCounted = `p.user_id = c.user_id AND p.status = 'published' AND char_length(p.body) >= 300
-	AND (p.published_at AT TIME ZONE c.timezone)::date BETWEEN c.start_date AND c.start_date + c.days - 1 + ` + challengePauses + `
-	AND ` + notPaused(`(p.published_at AT TIME ZONE c.timezone)::date`)
+	AND ` + postDay + ` BETWEEN c.start_date AND c.start_date + c.days - 1 + ` + challengePauses + `
+	AND ` + notPaused(postDay)
+
+// publishedOn is the publish date of post p in the timezone of challenge c.
+const publishedOn = `(p.published_at AT TIME ZONE c.timezone)::date`
+
+// postDay is the day of challenge c that the linked post p (challenge_posts
+// cp) fills: the day picked when linking, else its publish date.
+const postDay = `COALESCE(cp.day, ` + publishedOn + `)`
 
 // challengeDates selects the counted dates of challenge c: stories and passed
 // checklists.
-var challengeDates = `SELECT (p.published_at AT TIME ZONE c.timezone)::date FROM challenge_posts cp
+// A post filling a missed day afterwards is late and does not count.
+var challengeDates = `SELECT ` + postDay + ` FROM challenge_posts cp
 	JOIN posts p ON p.id = cp.post_id WHERE cp.challenge_id = c.id AND ` + challengeCounted + `
+	AND ` + postDay + ` >= ` + publishedOn + `
 	UNION SELECT k.date FROM challenge_checked_days k WHERE k.challenge_id = c.id
 	AND k.date BETWEEN c.start_date AND c.start_date + c.days - 1 + ` + challengePauses + ` AND ` + notPaused(`k.date`)
 
@@ -222,11 +231,14 @@ func (r *ChallengeRepo) CountActive(ctx context.Context, userID int, now time.Ti
 	return n, err
 }
 
-func (r *ChallengeRepo) Link(ctx context.Context, id, postID int) error {
-	// The no-op update returns the existing row's challenge on a repeat.
+func (r *ChallengeRepo) Link(ctx context.Context, id, postID int, day string) error {
+	// On a repeat the update moves the post to day if it is in the same
+	// challenge; the returned challenge tells a link to another one apart.
 	var linked int
-	err := r.db.QueryRow(ctx, `INSERT INTO challenge_posts (challenge_id, post_id) VALUES ($1, $2)
-		ON CONFLICT (post_id) DO UPDATE SET post_id = EXCLUDED.post_id RETURNING challenge_id`, id, postID).Scan(&linked)
+	err := r.db.QueryRow(ctx, `INSERT INTO challenge_posts (challenge_id, post_id, day) VALUES ($1, $2, NULLIF($3, '')::date)
+		ON CONFLICT (post_id) DO UPDATE SET day = CASE WHEN challenge_posts.challenge_id = EXCLUDED.challenge_id
+			THEN EXCLUDED.day ELSE challenge_posts.day END
+		RETURNING challenge_id`, id, postID, day).Scan(&linked)
 	switch {
 	case pgCode(err) == pgForeignKeyViolation:
 		return domain.ErrNotFound
@@ -243,21 +255,23 @@ func (r *ChallengeRepo) Unlink(ctx context.Context, id, postID int) error {
 }
 
 func (r *ChallengeRepo) Days(ctx context.Context, id int) ([]challenge.Day, error) {
+	// On-time posts sort first, so a late one never hides one on its day.
 	rows, err := r.db.Query(ctx, `SELECT DISTINCT ON (d) d::text, d - c.start_date + 1 - (SELECT count(*)::int FROM challenge_skip_days z
-			WHERE z.challenge_id = c.id AND z.kind = 'pause' AND z.date < d), p.id, p.title, p.slug, u.username
+			WHERE z.challenge_id = c.id AND z.kind = 'pause' AND z.date < d), p.id, p.title, p.slug, u.username, x.pub::text
 		FROM challenges c
 		JOIN users u ON u.id = c.user_id
 		JOIN challenge_posts cp ON cp.challenge_id = c.id
 		JOIN posts p ON p.id = cp.post_id
-		CROSS JOIN LATERAL (SELECT (p.published_at AT TIME ZONE c.timezone)::date AS d) x
+		CROSS JOIN LATERAL (SELECT `+postDay+` AS d, `+publishedOn+` AS pub) x
 		WHERE c.id = $1 AND `+challengeCounted+`
-		ORDER BY d, p.published_at, p.id`, id)
+		ORDER BY d, x.pub > d, p.published_at, p.id`, id)
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (challenge.Day, error) {
 		var d challenge.Day
-		err := row.Scan(&d.Date, &d.N, &d.PostID, &d.Title, &d.Slug, &d.Author)
+		err := row.Scan(&d.Date, &d.N, &d.PostID, &d.Title, &d.Slug, &d.Author, &d.PublishedOn)
+		d.Late = d.IsLate()
 		return d, err
 	})
 }
