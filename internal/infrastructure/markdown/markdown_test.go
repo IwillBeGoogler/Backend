@@ -226,6 +226,12 @@ func TestRenderMath(t *testing.T) {
 		{"code untouched", "`$x$`", "<code>$x$</code>"},
 		{"fence untouched", "```\n$$\nx\n$$\n```", "$$\nx\n$$"},
 		{"escaped dollar", `\$x\$`, "$x$"},
+		{"bracket block", `\[ 10,000 - 8,000 = 2,000 \]`, `<div class="math-block" data-tex="10,000 - 8,000 = 2,000">`},
+		{"bracket block lines", "\\[\n\\int_0^1 x\\,dx\n\\]", `<div class="math-block" data-tex="\int_0^1 x\,dx">`},
+		{"bracket inside text stays literal", `so \[ a+b \] holds`, "so [ a+b ] holds"},
+		{"paren stays literal", `a \(x^2\) b`, "a (x^2) b"},
+		{"bracket in code untouched", "`\\[x\\]`", `<code>\[x\]</code>`},
+		{"bracket in fence untouched", "```\n\\[\nx\n\\]\n```", "\\[\nx\n\\]"},
 	}
 	for _, c := range cases {
 		if got := r.Render(c.in); !strings.Contains(got, c.want) {

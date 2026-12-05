@@ -10,7 +10,7 @@ import (
 )
 
 // Langs are the languages a post can be written or translated in.
-var Langs = []string{"uz", "ru", "en"}
+var Langs = []string{"uz", "ru", "en", "zh", "hi", "es", "fr", "ar", "pt", "bn", "ur", "id", "de", "ja", "tr", "ko", "vi", "it", "fa", "pl", "uk", "kk", "th", "nl", "sw"}
 
 // ValidLang tells whether s is a supported language code.
 func ValidLang(s string) bool { return slices.Contains(Langs, s) }

@@ -9,8 +9,8 @@ import (
 	"strings"
 )
 
-// Math is written as $…$ (inline) or $$…$$ (block, on lines of its own) and
-// leaves the renderer as an empty element holding its TeX, which the client
+// Math is written as $…$ (inline), $$…$$ or \[…\] (block, on lines of its own)
+// and leaves the renderer as an empty element holding its TeX, which the client
 // typesets:
 //
 //	<span class="math-inline" data-tex="…">$…$</span>
@@ -44,7 +44,7 @@ func isFence(t string) bool { return strings.HasPrefix(t, "```") || strings.HasP
 
 // extractMath swaps each formula in body for a token.
 func extractMath(body string) (string, []formula) {
-	if !strings.Contains(body, "$") {
+	if !strings.Contains(body, "$") && !strings.Contains(body, `\[`) && !strings.Contains(body, `\(`) {
 		return body, nil
 	}
 	var found []formula
@@ -75,16 +75,20 @@ func extractMath(body string) (string, []formula) {
 			out = append(out, line)
 			continue
 		}
-		if strings.HasPrefix(t, "$$") {
-			if len(t) > 4 && strings.HasSuffix(t, "$$") {
-				if tok, ok := add(t[2:len(t)-2], true); ok {
+		for _, d := range [...][2]string{{"$$", "$$"}, {`\[`, `\]`}} {
+			open, closing := d[0], d[1]
+			if !strings.HasPrefix(t, open) {
+				continue
+			}
+			if len(t) > 2*len(open) && strings.HasSuffix(t, closing) {
+				if tok, ok := add(t[len(open):len(t)-len(closing)], true); ok {
 					out = append(out, "", tok, "")
-					continue
+					goto next
 				}
-			} else if t == "$$" {
+			} else if t == open {
 				end := -1
 				for j := i + 1; j < len(lines) && j <= i+400; j++ {
-					if strings.TrimSpace(lines[j]) == "$$" {
+					if strings.TrimSpace(lines[j]) == closing {
 						end = j
 						break
 					}
@@ -96,12 +100,13 @@ func extractMath(body string) (string, []formula) {
 					if tok, ok := add(strings.Join(lines[i+1:end], "\n"), true); ok {
 						out = append(out, "", tok, "")
 						i = end
-						continue
+						goto next
 					}
 				}
 			}
 		}
 		out = append(out, inlineMath(line, add))
+	next:
 	}
 	return strings.Join(out, "\n"), found
 }
@@ -112,7 +117,7 @@ func inlineMath(line string, add func(string, bool) (string, bool)) string {
 	}
 	var b strings.Builder
 	at := 0
-	segment := func(s string) {
+	dollars := func(s string) {
 		last := 0
 		for _, m := range mathInline.FindAllStringSubmatchIndex(s, -1) {
 			if m[0] > 0 && s[m[0]-1] == '\\' {
@@ -134,6 +139,7 @@ func inlineMath(line string, add func(string, bool) (string, bool)) string {
 		}
 		b.WriteString(s[last:])
 	}
+	segment := dollars
 	for _, c := range codeSpan.FindAllStringIndex(line, -1) {
 		segment(line[at:c[0]])
 		b.WriteString(line[c[0]:c[1]])

@@ -28,7 +28,7 @@ func TestDraftLang(t *testing.T) {
 	if err != nil || d.Lang != "uz" {
 		t.Fatalf("default lang = %q, %v", d.Lang, err)
 	}
-	if _, err := (Draft{Title: "x", Lang: "fr"}).Normalize(time.Now()); err == nil {
+	if _, err := (Draft{Title: "x", Lang: "xx"}).Normalize(time.Now()); err == nil {
 		t.Fatal("bad lang accepted")
 	}
 	if got := (Post{Lang: "en"}).Draft().Lang; got != "en" {

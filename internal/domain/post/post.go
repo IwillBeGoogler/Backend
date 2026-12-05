@@ -34,7 +34,7 @@ type Post struct {
 	Subtitle      string           `json:"subtitle"`
 	Slug          string           `json:"slug"`
 	Status        Status           `json:"status"`
-	Lang          string           `json:"lang"`      // original language: uz, ru or en
+	Lang          string           `json:"lang"`      // original language, one of Langs
 	Languages     []string         `json:"languages"` // original first, then translations
 	Body          string           `json:"body"`
 	BodyHTML      string           `json:"body_html,omitempty"` // sanitized; single-post reads only
@@ -159,7 +159,7 @@ func (d Draft) Normalize(now time.Time) (Draft, error) {
 	if d.Lang == "" {
 		d.Lang = Langs[0]
 	} else if !ValidLang(d.Lang) {
-		return d, domain.Invalid("lang: uz, ru or en")
+		return d, domain.Invalid("lang must be one of the 25 supported language codes")
 	}
 	switch {
 	case d.Title == "":
