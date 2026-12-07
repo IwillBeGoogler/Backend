@@ -63,6 +63,13 @@ func TestDiagramSchemaIntrospectRoute(t *testing.T) {
 	if env.schema.target.Host != "db.example.com" || env.schema.target.Port != 0 || !env.schema.target.SSL || env.schema.target.Password != "hunter2hunter2" || env.schema.target.Dialect != "postgres" {
 		t.Errorf("target = %+v", env.schema.target)
 	}
+	if env.schema.target.SSLInsecure {
+		t.Error("sslInsecure must default to false")
+	}
+	alice.expect(alice.do("POST", "/schema/introspect", with("sslInsecure", true)), 200)
+	if !env.schema.target.SSLInsecure {
+		t.Errorf("sslInsecure not passed: %+v", env.schema.target)
+	}
 	tables := r.obj("schema")["tables"].([]any)
 	if fk := tables[1].(map[string]any)["columns"].([]any)[0].(map[string]any)["fk"]; fk == nil {
 		t.Errorf("the foreign key is missing: %v", tables[1])

@@ -170,6 +170,29 @@ func TestSignupCaptchaAndHoneypot(t *testing.T) {
 	anon.do("POST", "/api/auth/register", body("human", ""), 201, nil)
 }
 
+func TestSignupCaptchaProviderDown(t *testing.T) {
+	body := map[string]string{"username": "bob", "email": "bob@example.com", "password": "secret123", "captcha_token": "human"}
+	for _, tc := range []struct {
+		name     string
+		failOpen bool
+		want     int
+	}{{"fail closed", false, 503}, {"fail open", true, 201}} {
+		t.Run(tc.name, func(t *testing.T) {
+			down := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusBadGateway) }))
+			defer down.Close()
+			e := start(t, func(c *config.Config) {
+				c.TurnstileSiteKey, c.TurnstileSecret, c.TurnstileVerifyURL = "site-key", "secret", down.URL
+				c.CaptchaFailOpen = tc.failOpen
+			})
+			anon := e.anon(t)
+			anon.do("POST", "/api/auth/register", body, tc.want, nil)
+			if !tc.failOpen {
+				anon.do("POST", "/api/auth/login", map[string]string{"username": "bob", "password": "secret123"}, 401, nil)
+			}
+		})
+	}
+}
+
 func TestAdminInsights(t *testing.T) {
 	e := start(t)
 	anon := e.anon(t)

@@ -20,6 +20,9 @@ import (
 	tcredis "github.com/testcontainers/testcontainers-go/modules/redis"
 )
 
+// bind is the browser secret every test flow is begun and finished with.
+const bind = "browser-secret"
+
 func redisClient(t *testing.T) *redis.Client {
 	t.Helper()
 	if testing.Short() {
@@ -72,26 +75,26 @@ func TestTakeBranches(t *testing.T) {
 	rdb := redisClient(t)
 	ctx := context.Background()
 	b := newBase("x", rdb)
-	if _, err := b.take(ctx, "", "c"); !errors.Is(err, ErrFlow) {
+	if _, err := b.take(ctx, "", "c", bind); !errors.Is(err, ErrFlow) {
 		t.Errorf("empty state: %v", err)
 	}
-	if _, err := b.take(ctx, "s", ""); !errors.Is(err, ErrFlow) {
+	if _, err := b.take(ctx, "s", "", bind); !errors.Is(err, ErrFlow) {
 		t.Errorf("empty code: %v", err)
 	}
-	if _, err := b.take(ctx, "missing", "c"); !errors.Is(err, ErrFlow) {
+	if _, err := b.take(ctx, "missing", "c", bind); !errors.Is(err, ErrFlow) {
 		t.Errorf("missing: %v", err)
 	}
 	rdb.Set(ctx, b.key("bad"), "{not json", time.Minute)
-	if _, err := b.take(ctx, "bad", "c"); !errors.Is(err, ErrFlow) {
+	if _, err := b.take(ctx, "bad", "c", bind); !errors.Is(err, ErrFlow) {
 		t.Errorf("bad json: %v", err)
 	}
 	// Redis error (cancelled context) is propagated, not ErrFlow.
 	cctx, cancel := context.WithCancel(ctx)
 	cancel()
-	if _, err := b.take(cctx, "s", "c"); err == nil || errors.Is(err, ErrFlow) {
+	if _, err := b.take(cctx, "s", "c", bind); err == nil || errors.Is(err, ErrFlow) {
 		t.Errorf("redis error: %v", err)
 	}
-	if _, _, err := b.begin(cctx); err == nil {
+	if _, _, err := b.begin(cctx, bind); err == nil {
 		t.Error("begin with dead redis succeeded")
 	}
 }
@@ -140,7 +143,7 @@ func TestGitHub(t *testing.T) {
 		AuthURL: srv.URL + "/login/oauth/authorize", TokenURL: srv.URL + "/login/oauth/access_token", APIURL: srv.URL + "/"}, rdb)
 
 	begin := func() string {
-		a, err := gh.Begin(ctx)
+		a, err := gh.Begin(ctx, bind)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -153,40 +156,40 @@ func TestGitHub(t *testing.T) {
 
 	user = map[string]any{"id": 77, "login": "octo", "name": "  "}
 	emails = []map[string]any{{"email": "a@x.io", "primary": false, "verified": true}, {"email": "p@x.io", "primary": true, "verified": true}}
-	id, err := gh.Finish(ctx, begin(), "good")
+	id, err := gh.Finish(ctx, begin(), "good", bind)
 	if err != nil || id.Subject != "77" || id.Email != "p@x.io" || !id.EmailVerified || id.Name != "octo" {
 		t.Fatalf("id %+v err %v", id, err)
 	}
 
 	// state is single use
 	s := begin()
-	if _, err := gh.Finish(ctx, s, "good"); err != nil {
+	if _, err := gh.Finish(ctx, s, "good", bind); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := gh.Finish(ctx, s, "good"); !errors.Is(err, ErrFlow) {
+	if _, err := gh.Finish(ctx, s, "good", bind); !errors.Is(err, ErrFlow) {
 		t.Errorf("replay: %v", err)
 	}
 
 	// no verified primary email
 	emails = []map[string]any{{"email": "p@x.io", "primary": true, "verified": false}}
 	user = map[string]any{"id": 1, "login": "o", "name": "Full Name"}
-	id, err = gh.Finish(ctx, begin(), "good")
+	id, err = gh.Finish(ctx, begin(), "good", bind)
 	if err != nil || id.Email != "" || id.EmailVerified || id.Name != "Full Name" {
 		t.Errorf("unverified: %+v %v", id, err)
 	}
 
-	if _, err := gh.Finish(ctx, begin(), "badcode"); err == nil || !strings.Contains(err.Error(), "exchange") {
+	if _, err := gh.Finish(ctx, begin(), "badcode", bind); err == nil || !strings.Contains(err.Error(), "exchange") {
 		t.Errorf("exchange: %v", err)
 	}
 	userStatus = 500
-	if _, err := gh.Finish(ctx, begin(), "good"); err == nil || !strings.Contains(err.Error(), "/user") {
+	if _, err := gh.Finish(ctx, begin(), "good", bind); err == nil || !strings.Contains(err.Error(), "/user") {
 		t.Errorf("user: %v", err)
 	}
 	userStatus, emailsStatus = 200, 500
-	if _, err := gh.Finish(ctx, begin(), "good"); err == nil || !strings.Contains(err.Error(), "/user/emails") {
+	if _, err := gh.Finish(ctx, begin(), "good", bind); err == nil || !strings.Contains(err.Error(), "/user/emails") {
 		t.Errorf("emails: %v", err)
 	}
-	if _, err := gh.Finish(ctx, "", "x"); !errors.Is(err, ErrFlow) {
+	if _, err := gh.Finish(ctx, "", "x", bind); !errors.Is(err, ErrFlow) {
 		t.Errorf("empty: %v", err)
 	}
 
@@ -206,7 +209,7 @@ func TestGitHub(t *testing.T) {
 	// Begin with dead redis
 	cctx, cancel := context.WithCancel(ctx)
 	cancel()
-	if _, err := gh.Begin(cctx); err == nil {
+	if _, err := gh.Begin(cctx, bind); err == nil {
 		t.Error("begin dead redis")
 	}
 }
@@ -277,7 +280,7 @@ func TestGoogle(t *testing.T) {
 
 	// Begin returns state; fetch the stored nonce to craft a matching token.
 	begin := func() string {
-		a, err := g.Begin(ctx)
+		a, err := g.Begin(ctx, bind)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -288,7 +291,7 @@ func TestGoogle(t *testing.T) {
 
 	s := begin()
 	f.claims = map[string]any{"nonce": f.nonce, "email": "g@x.io", "email_verified": "true", "name": "Gee"}
-	id, err := g.Finish(ctx, s, "code")
+	id, err := g.Finish(ctx, s, "code", bind)
 	if err != nil || id.Subject != "sub1" || id.Email != "g@x.io" || !id.EmailVerified || id.Name != "Gee" {
 		t.Fatalf("%+v %v", id, err)
 	}
@@ -299,13 +302,13 @@ func TestGoogle(t *testing.T) {
 
 	s = begin()
 	f.claims = map[string]any{"nonce": "other", "email": "g@x.io"}
-	if _, err := g.Finish(ctx, s, "code"); err == nil || !strings.Contains(err.Error(), "nonce") {
+	if _, err := g.Finish(ctx, s, "code", bind); err == nil || !strings.Contains(err.Error(), "nonce") {
 		t.Errorf("nonce: %v", err)
 	}
 
 	s = begin()
 	f.noToken = true
-	if _, err := g.Finish(ctx, s, "code"); err == nil || !strings.Contains(err.Error(), "no id_token") {
+	if _, err := g.Finish(ctx, s, "code", bind); err == nil || !strings.Contains(err.Error(), "no id_token") {
 		t.Errorf("no token: %v", err)
 	}
 	f.noToken = false
@@ -313,14 +316,14 @@ func TestGoogle(t *testing.T) {
 	s = begin()
 	f.badSig = true
 	f.claims = map[string]any{"nonce": f.nonce}
-	if _, err := g.Finish(ctx, s, "code"); err == nil || !strings.Contains(err.Error(), "verify") {
+	if _, err := g.Finish(ctx, s, "code", bind); err == nil || !strings.Contains(err.Error(), "verify") {
 		t.Errorf("sig: %v", err)
 	}
 	f.badSig = false
 
 	s = begin()
 	f.tokenErr = true
-	if _, err := g.Finish(ctx, s, "code"); err == nil || !strings.Contains(err.Error(), "exchange") {
+	if _, err := g.Finish(ctx, s, "code", bind); err == nil || !strings.Contains(err.Error(), "exchange") {
 		t.Errorf("exchange: %v", err)
 	}
 	f.tokenErr = false
@@ -328,29 +331,29 @@ func TestGoogle(t *testing.T) {
 	// claims decode failure: email is a number
 	s = begin()
 	f.claims = map[string]any{"nonce": f.nonce, "email": 5}
-	if _, err := g.Finish(ctx, s, "code"); err == nil {
+	if _, err := g.Finish(ctx, s, "code", bind); err == nil {
 		t.Error("claims type error not surfaced")
 	}
 
-	if _, err := g.Finish(ctx, "unknown", "code"); !errors.Is(err, ErrFlow) {
+	if _, err := g.Finish(ctx, "unknown", "code", bind); !errors.Is(err, ErrFlow) {
 		t.Errorf("unknown: %v", err)
 	}
 
 	// discovery failure in Begin and Finish
 	f.discErr = true
 	bad := NewGoogle(Config{ClientID: "cid", Issuer: f.srv.URL}, rdb)
-	if _, err := bad.Begin(ctx); err == nil || !strings.Contains(err.Error(), "discovery") {
+	if _, err := bad.Begin(ctx, bind); err == nil || !strings.Contains(err.Error(), "discovery") {
 		t.Errorf("begin discovery: %v", err)
 	}
-	st, _, _ := bad.begin(ctx)
-	if _, err := bad.Finish(ctx, st, "c"); err == nil || !strings.Contains(err.Error(), "discovery") {
+	st, _, _ := bad.begin(ctx, bind)
+	if _, err := bad.Finish(ctx, st, "c", bind); err == nil || !strings.Contains(err.Error(), "discovery") {
 		t.Errorf("finish discovery: %v", err)
 	}
 	f.discErr = false
 
 	cctx, cancel := context.WithCancel(ctx)
 	cancel()
-	if _, err := g.Begin(cctx); err == nil {
+	if _, err := g.Begin(cctx, bind); err == nil {
 		t.Error("begin dead redis")
 	}
 }
@@ -359,5 +362,55 @@ func TestGoogleDefaultIssuer(t *testing.T) {
 	g := NewGoogle(Config{}, nil)
 	if g.cfg.Issuer != "https://accounts.google.com" {
 		t.Error(g.cfg.Issuer)
+	}
+}
+
+func TestFlowBound(t *testing.T) {
+	f := flow{Bind: hashBinding("secret")}
+	for _, c := range []struct {
+		name string
+		f    flow
+		in   string
+		want bool
+	}{
+		{"matching", f, "secret", true},
+		{"wrong", f, "other", false},
+		{"absent", f, "", false},
+		{"flow without binding never matches", flow{}, "", false},
+		{"flow without binding, any cookie", flow{}, "secret", false},
+	} {
+		if got := c.f.bound(c.in); got != c.want {
+			t.Errorf("%s: bound = %v", c.name, got)
+		}
+	}
+}
+
+// Needs Docker (Redis): the state is spent by a wrong or missing cookie, and
+// the code is never exchanged for it.
+func TestBindingIsEnforced(t *testing.T) {
+	rdb := redisClient(t)
+	ctx := context.Background()
+	b := newBase("x", rdb)
+	if _, _, err := b.begin(ctx, ""); err == nil {
+		t.Error("begin without a binding succeeded")
+	}
+	for name, got := range map[string]string{"wrong": "other", "absent": ""} {
+		state, _, err := b.begin(ctx, bind)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := b.take(ctx, state, "c", got); !errors.Is(err, ErrFlow) {
+			t.Errorf("%s cookie: %v", name, err)
+		}
+		if _, err := b.take(ctx, state, "c", bind); !errors.Is(err, ErrFlow) {
+			t.Errorf("%s cookie did not spend the state: %v", name, err)
+		}
+	}
+	state, _, _ := b.begin(ctx, bind)
+	if _, err := b.take(ctx, state, "c", bind); err != nil {
+		t.Errorf("matching cookie: %v", err)
+	}
+	if _, err := b.take(ctx, state, "c", bind); !errors.Is(err, ErrFlow) {
+		t.Errorf("state reused: %v", err)
 	}
 }

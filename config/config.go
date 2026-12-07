@@ -112,6 +112,7 @@ type Config struct {
 	TurnstileSecret  string `env:"TURNSTILE_SECRET,secret" desc:"Turnstile secret key that verifies signup tokens"`
 	// TurnstileVerifyURL overrides Cloudflare's siteverify endpoint (tests).
 	TurnstileVerifyURL string `env:"TURNSTILE_VERIFY_URL" desc:"siteverify endpoint override (tests only)"`
+	CaptchaFailOpen    bool   `env:"CAPTCHA_FAIL_OPEN" default:"false" desc:"accept signups when Turnstile is unreachable (logged); default refuses them with 503"`
 
 	GTMContainerID string `env:"GTM_CONTAINER_ID" desc:"Google Tag Manager container id (GTM-XXXXXXX) sent to the client; empty disables Tag Manager"`
 	Analytics      bool   `env:"ANALYTICS" default:"true" desc:"record product analytics events (POST /api/events)"`

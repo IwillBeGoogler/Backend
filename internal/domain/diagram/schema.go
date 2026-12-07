@@ -110,7 +110,10 @@ type DBTarget struct {
 	Password string
 	Database string
 	SSL      bool
-	Schema   string
+	// SSLInsecure, with SSL, skips verifying the server certificate (self-signed
+	// servers); the user must choose it, it is never the default.
+	SSLInsecure bool
+	Schema      string
 }
 
 // TargetBlockedError is a target the server refuses to connect to (SSRF

@@ -1,6 +1,7 @@
 package http
 
 import (
+	"errors"
 	"net/http"
 
 	"time"
@@ -99,18 +100,35 @@ func (h *Handler) login(w http.ResponseWriter, r *http.Request) {
 // refresh trades a refresh token for a new access and refresh token.
 //
 // Body {"refresh_token": "..."} (or Authorization: Bearer <refresh token>).
+// With the request header X-Refresh-Transport: cookie the token is read from
+// the HttpOnly refresh cookie instead (the body token is then only a one-time
+// migration), the rotated one is set as the cookie and the response carries no
+// refresh_token. Without the header the cookie is never read or set.
 // The old refresh token stops working; 401 when it is expired, revoked or
 // already used.
 // Auth: refresh token.
 //
 // spector:tags auth
 func (h *Handler) refresh(w http.ResponseWriter, r *http.Request) {
-	tok := refreshToken(r)
+	viaCookie := cookieTransport(r)
+	tok := ""
+	if viaCookie { // the body token is a one-time migration of a stored session
+		tok = h.cookieRefreshToken(r)
+	}
 	if tok == "" {
+		tok = refreshToken(r)
+	}
+	if tok == "" {
+		if viaCookie {
+			h.clearRefreshCookie(w)
+		}
 		writeError(w, r, http.StatusUnauthorized, "refresh token required")
 		return
 	}
 	s, err := h.Accounts.Refresh(r.Context(), tok)
+	if viaCookie && (unauthorized(err) || errors.Is(err, application.ErrInvalidCredentials)) {
+		h.clearRefreshCookie(w)
+	}
 	h.respondSession(w, r, http.StatusOK, s, err)
 }
 
@@ -123,7 +141,17 @@ func (h *Handler) refresh(w http.ResponseWriter, r *http.Request) {
 // spector:tags auth
 func (h *Handler) logout(w http.ResponseWriter, r *http.Request) {
 	var ended bool
-	for _, t := range []string{refreshToken(r), bearer(r)} {
+	viaCookie := cookieTransport(r)
+	cookieTok := ""
+	if viaCookie {
+		cookieTok = h.cookieRefreshToken(r)
+		h.clearRefreshCookie(w)
+	}
+	body := refreshToken(r)
+	if cookieTok != "" {
+		body = cookieTok
+	}
+	for _, t := range []string{body, bearer(r)} {
 		if t == "" {
 			continue
 		}

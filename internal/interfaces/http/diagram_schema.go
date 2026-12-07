@@ -48,10 +48,11 @@ func introspectFail(w http.ResponseWriter, r *http.Request, err error) {
 // dgIntrospect reverse-engineers a live database into the schema model.
 //
 // Body: {"dialect": "postgres"|"mysql", "host", "port"?, "user",
-// "password"?, "database", "ssl"?, "schema"?}. Response: {"schema":
+// "password"?, "database", "ssl"?, "sslInsecure"?, "schema"?}. Response: {"schema":
 // {tables, enums}, "warnings", "counts": {tables, views, columns, enums}}.
 // Private, loopback and link-local targets are 422 TARGET_BLOCKED unless
-// SCHEMA_ALLOW_PRIVATE is set; a connection or query failure is 422
+// SCHEMA_ALLOW_PRIVATE is set; with ssl the server certificate is verified unless
+// sslInsecure is true (self-signed servers); a connection or query failure is 422
 // INTROSPECT_FAILED (credentials removed). Ten calls a minute. Only fixed
 // catalog queries run, in a read-only transaction with a statement timeout.
 //
@@ -65,14 +66,15 @@ func (h *Handler) dgIntrospect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var b struct {
-		Dialect  string `json:"dialect"`
-		Host     string `json:"host"`
-		Port     *int   `json:"port"`
-		User     string `json:"user"`
-		Password string `json:"password"`
-		Database string `json:"database"`
-		SSL      bool   `json:"ssl"`
-		Schema   string `json:"schema"`
+		Dialect     string `json:"dialect"`
+		Host        string `json:"host"`
+		Port        *int   `json:"port"`
+		User        string `json:"user"`
+		Password    string `json:"password"`
+		Database    string `json:"database"`
+		SSL         bool   `json:"ssl"`
+		SSLInsecure bool   `json:"sslInsecure"`
+		Schema      string `json:"schema"`
 	}
 	if !dgDecode(w, r, &b, smallBody, false) {
 		return
@@ -95,7 +97,7 @@ func (h *Handler) dgIntrospect(w http.ResponseWriter, r *http.Request) {
 	case utf8.RuneCountInString(b.Schema) > 128:
 		bad("schema: at most 128 characters")
 	default:
-		t := diagram.DBTarget{Dialect: b.Dialect, Host: b.Host, User: b.User, Password: b.Password, Database: b.Database, SSL: b.SSL, Schema: b.Schema}
+		t := diagram.DBTarget{Dialect: b.Dialect, Host: b.Host, User: b.User, Password: b.Password, Database: b.Database, SSL: b.SSL, SSLInsecure: b.SSLInsecure, Schema: b.Schema}
 		if b.Port != nil {
 			t.Port = *b.Port
 		}

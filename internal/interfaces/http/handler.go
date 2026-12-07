@@ -53,6 +53,9 @@ type Deps struct {
 	Health map[string]func(context.Context) error
 	// SiteURL is the public client site, for RSS and sitemap links.
 	SiteURL string
+	// PublicURL is where browsers reach this API (PUBLIC_URL). An https
+	// scheme makes the OAuth binding cookie Secure and __Host- prefixed.
+	PublicURL string
 	// ClientIP resolves the caller's address (trusted-proxy aware).
 	ClientIP func(*http.Request) string
 	// Tickets issues and redeems single-use stream tickets for SSE.
@@ -65,6 +68,9 @@ type Deps struct {
 	Insights *application.Insights
 	// Captcha verifies a signup CAPTCHA token (nil: no CAPTCHA).
 	Captcha func(ctx context.Context, token, remoteIP string) error
+	// CaptchaFailOpen lets requests through when the CAPTCHA provider is
+	// unreachable (CAPTCHA_FAIL_OPEN); default refuses them with 503.
+	CaptchaFailOpen bool
 	// CaptchaSiteKey is the public Turnstile key the client renders with.
 	CaptchaSiteKey string
 	// GTMContainerID is the Google Tag Manager id the client loads after consent; empty = off.

@@ -90,13 +90,13 @@ jobs:
       packages: read # ghcr.io pull
     steps:
       - name: Checkout deploy script
-        uses: actions/checkout@v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: .github/scripts
           sparse-checkout-cone-mode: false
 
       - name: Vault login (GitHub OIDC)
-        uses: hashicorp/vault-action@v4.0.0
+        uses: hashicorp/vault-action@892a26828f195e65540a40b4768ae4571f51ebfc # v4.0.0
         with:
           url: ${{ vars.VAULT_ADDR }}
           method: jwt

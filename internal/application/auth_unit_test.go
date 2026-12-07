@@ -131,6 +131,7 @@ func (i *memIdentity) EnsureSuperAdmin(context.Context, int, string, string) err
 	i.ensured = true
 	return nil
 }
+func (i *memIdentity) AccountEmail(context.Context, int) (string, error) { return "", nil }
 func (i *memIdentity) Login(context.Context, string, string, Meta) (Credentials, error) {
 	if i.failLogin {
 		return Credentials{}, ErrInvalidCredentials

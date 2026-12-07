@@ -242,8 +242,8 @@ func (b *Blog) CreatePost(ctx context.Context, actor user.User, d post.Draft) (p
 }
 
 // UpdatePost is allowed for the author (ABAC), roles with post.update and
-// editors of the post's publication. Moving a post into a publication needs
-// membership there.
+// editors of the post's publication. Moving a post between publications is
+// for the author (or post.update) only, and needs membership in the target.
 func (b *Blog) UpdatePost(ctx context.Context, actor user.User, id int, d post.Draft) (post.Post, error) {
 	ctx, span := tracer.Start(ctx, "Blog.UpdatePost")
 	defer span.End()
@@ -255,12 +255,19 @@ func (b *Blog) UpdatePost(ctx context.Context, actor user.User, id int, d post.D
 	if err != nil {
 		return before, err
 	}
+	asEditor := false
 	if err := b.Authz.Can(ctx, "post", "update", id, before.UserID); err != nil {
 		if !errors.Is(err, domain.ErrForbidden) || !b.isPublicationEditor(ctx, actor, before.PublicationID) {
 			return post.Post{}, err
 		}
+		asEditor = true
 	}
 	if d.PublicationID != before.PublicationID {
+		// Which publication a post belongs to is the author's choice: an
+		// editor edits it in place but cannot move it out or elsewhere.
+		if asEditor {
+			return post.Post{}, domain.ErrForbidden
+		}
 		if err := b.requireWriter(ctx, actor, d.PublicationID); err != nil {
 			return post.Post{}, err
 		}

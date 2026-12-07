@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -43,8 +44,8 @@ type Config struct {
 
 // Provider is one social login.
 type Provider interface {
-	Begin(ctx context.Context) (authURL string, err error)
-	Finish(ctx context.Context, state, code string) (application.ExternalIdentity, error)
+	Begin(ctx context.Context, binding string) (authURL string, err error)
+	Finish(ctx context.Context, state, code, binding string) (application.ExternalIdentity, error)
 }
 
 type base struct {
@@ -56,6 +57,19 @@ type base struct {
 type flow struct {
 	Nonce    string `json:"n"`
 	Verifier string `json:"v"`
+	// Bind is the hex SHA-256 of the secret in the browser's cookie, so only
+	// the browser that started the flow can finish it (login CSRF).
+	Bind string `json:"b"`
+}
+
+func hashBinding(binding string) string {
+	sum := sha256.Sum256([]byte(binding))
+	return hex.EncodeToString(sum[:])
+}
+
+// bound reports, in constant time, whether binding is the secret the flow began with.
+func (f flow) bound(binding string) bool {
+	return binding != "" && f.Bind != "" && subtle.ConstantTimeCompare([]byte(f.Bind), []byte(hashBinding(binding))) == 1
 }
 
 func random() (string, error) {
@@ -71,8 +85,13 @@ func (b base) key(state string) string {
 	return "social:" + b.name + ":" + hex.EncodeToString(sum[:])
 }
 
-// begin stores a new flow and returns its state, nonce and PKCE verifier.
-func (b base) begin(ctx context.Context) (state string, f flow, err error) {
+// begin stores a new flow bound to the browser secret and returns its state,
+// nonce and PKCE verifier.
+func (b base) begin(ctx context.Context, binding string) (state string, f flow, err error) {
+	if binding == "" {
+		return "", f, errors.New("social: no browser binding")
+	}
+	f.Bind = hashBinding(binding)
 	if state, err = random(); err != nil {
 		return
 	}
@@ -85,8 +104,9 @@ func (b base) begin(ctx context.Context) (state string, f flow, err error) {
 	return
 }
 
-// take redeems a state exactly once.
-func (b base) take(ctx context.Context, state, code string) (flow, error) {
+// take redeems a state exactly once, and only for the browser that began it.
+// The state is spent even when the binding is wrong, so a guess cannot be retried.
+func (b base) take(ctx context.Context, state, code, binding string) (flow, error) {
 	var f flow
 	if state == "" || code == "" {
 		return f, ErrFlow
@@ -100,6 +120,9 @@ func (b base) take(ctx context.Context, state, code string) (flow, error) {
 	}
 	if err := json.Unmarshal([]byte(raw), &f); err != nil {
 		return f, ErrFlow
+	}
+	if !f.bound(binding) {
+		return flow{}, ErrFlow
 	}
 	return f, nil
 }
@@ -144,21 +167,21 @@ func (g *Google) oauth(p *oidc.Provider) *oauth2.Config {
 		RedirectURL: g.cfg.RedirectURL, Scopes: []string{oidc.ScopeOpenID, "email", "profile"}}
 }
 
-func (g *Google) Begin(ctx context.Context) (string, error) {
+func (g *Google) Begin(ctx context.Context, binding string) (string, error) {
 	p, err := g.discover(ctx)
 	if err != nil {
 		return "", err
 	}
-	state, f, err := g.begin(ctx)
+	state, f, err := g.begin(ctx, binding)
 	if err != nil {
 		return "", err
 	}
 	return g.oauth(p).AuthCodeURL(state, oauth2.S256ChallengeOption(f.Verifier), oidc.Nonce(f.Nonce)), nil
 }
 
-func (g *Google) Finish(ctx context.Context, state, code string) (application.ExternalIdentity, error) {
+func (g *Google) Finish(ctx context.Context, state, code, binding string) (application.ExternalIdentity, error) {
 	var zero application.ExternalIdentity
-	f, err := g.take(ctx, state, code)
+	f, err := g.take(ctx, state, code, binding)
 	if err != nil {
 		return zero, err
 	}
@@ -230,8 +253,8 @@ func (g *GitHub) oauth() *oauth2.Config {
 		Endpoint: oauth2.Endpoint{AuthURL: g.cfg.AuthURL, TokenURL: g.cfg.TokenURL}, Scopes: []string{"read:user", "user:email"}}
 }
 
-func (g *GitHub) Begin(ctx context.Context) (string, error) {
-	state, f, err := g.begin(ctx)
+func (g *GitHub) Begin(ctx context.Context, binding string) (string, error) {
+	state, f, err := g.begin(ctx, binding)
 	if err != nil {
 		return "", err
 	}
@@ -256,9 +279,9 @@ func (g *GitHub) get(ctx context.Context, tok, path string, out any) error {
 	return json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(out)
 }
 
-func (g *GitHub) Finish(ctx context.Context, state, code string) (application.ExternalIdentity, error) {
+func (g *GitHub) Finish(ctx context.Context, state, code, binding string) (application.ExternalIdentity, error) {
 	var zero application.ExternalIdentity
-	f, err := g.take(ctx, state, code)
+	f, err := g.take(ctx, state, code, binding)
 	if err != nil {
 		return zero, err
 	}

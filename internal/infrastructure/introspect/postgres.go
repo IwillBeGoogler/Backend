@@ -2,7 +2,6 @@ package introspect
 
 import (
 	"context"
-	"crypto/tls"
 	"fmt"
 	"net/netip"
 	"regexp"
@@ -92,10 +91,8 @@ func (s *Service) withPostgres(ctx context.Context, t diagram.DBTarget, fn func(
 	// password is always the one given (never one found in the environment or a .pgpass)
 	cfg.Host, cfg.Port, cfg.User, cfg.Password, cfg.Database = t.Host, uint16(t.Port), t.User, t.Password, t.Database
 	cfg.ConnectTimeout = ConnectTimeout
-	cfg.TLSConfig, cfg.Fallbacks = nil, nil
-	if t.SSL {
-		cfg.TLSConfig = &tls.Config{InsecureSkipVerify: true, ServerName: t.Host} //nolint:gosec // like the Node server: encrypted, not verified
-	}
+	cfg.Fallbacks = nil
+	cfg.TLSConfig = tlsConfig(t) // the dial goes to the checked IP; ServerName stays the host
 	cfg.RuntimeParams = map[string]string{"application_name": "sdd-introspect"}
 	d := s.dialer()
 	// resolve once, check every answer, dial the checked address

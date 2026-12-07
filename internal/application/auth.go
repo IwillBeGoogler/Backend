@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"time"
 
 	"go.uber.org/zap"
@@ -348,7 +350,14 @@ func (a *Accounts) PurgeDue(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-// EnsureAdmin seeds the super admin at startup.
+// ErrAdminSeedRefused means the configured admin username already belongs to
+// an account that is not provably the configured admin's.
+var ErrAdminSeedRefused = errors.New("admin seed refused: the username is already taken by another account")
+
+// EnsureAdmin seeds the super admin at startup. It only grants super_admin to
+// an account it created or whose email (in the users table and in Guard)
+// equals the configured one; otherwise anyone who registered ADMIN_USERNAME
+// first would be promoted on the next start.
 func (a *Accounts) EnsureAdmin(ctx context.Context, username, email, password string) error {
 	ctx, span := tracer.Start(ctx, "Accounts.EnsureAdmin")
 	defer span.End()
@@ -356,9 +365,34 @@ func (a *Accounts) EnsureAdmin(ctx context.Context, username, email, password st
 	if err != nil {
 		return err
 	}
+	switch ex, err := a.users.GetByUsername(ctx, reg.Username); {
+	case errors.Is(err, domain.ErrNotFound): // fresh: Ensure creates it
+	case err != nil:
+		return err
+	case !strings.EqualFold(ex.Email, reg.Email):
+		// No email is only acceptable for an account that is already super admin.
+		roles, err := a.identity.Roles(ctx, ex.ID)
+		if err != nil {
+			return err
+		}
+		if ex.Email != "" || !slices.Contains(roles, "super_admin") {
+			return fmt.Errorf("%w (user %d)", ErrAdminSeedRefused, ex.ID)
+		}
+	}
 	u, err := a.users.Ensure(ctx, reg.Username, reg.Email)
 	if err != nil {
 		return err
+	}
+	// Ensure may have raced with a registration between the check and now.
+	if !strings.EqualFold(u.Email, reg.Email) {
+		return fmt.Errorf("%w (user %d)", ErrAdminSeedRefused, u.ID)
+	}
+	ge, err := a.identity.AccountEmail(ctx, u.ID)
+	if err != nil {
+		return err
+	}
+	if ge != "" && !strings.EqualFold(ge, reg.Email) {
+		return fmt.Errorf("%w (guard account of user %d has another email)", ErrAdminSeedRefused, u.ID)
 	}
 	if err := a.users.MarkEmailVerified(ctx, u.ID); err != nil {
 		return err

@@ -135,3 +135,16 @@ func TestLoadSecretFileMissing(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+func TestLoadCaptchaFailOpen(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Setenv("APP_ENV", "dev")
+	c, err := Load()
+	if err != nil || c.CaptchaFailOpen {
+		t.Fatalf("default: fail-open=%v err=%v", c.CaptchaFailOpen, err)
+	}
+	t.Setenv("CAPTCHA_FAIL_OPEN", "true")
+	if c, err = Load(); err != nil || !c.CaptchaFailOpen {
+		t.Fatalf("true: fail-open=%v err=%v", c.CaptchaFailOpen, err)
+	}
+}

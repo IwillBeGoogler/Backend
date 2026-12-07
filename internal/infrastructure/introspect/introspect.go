@@ -11,6 +11,8 @@ package introspect
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"regexp"
@@ -103,7 +105,7 @@ func (s *Service) Introspect(ctx context.Context, t diagram.DBTarget) (diagram.I
 		if errors.Is(err, context.DeadlineExceeded) {
 			msg = fmt.Sprintf("Introspection took longer than %ds", int(Deadline.Seconds()))
 		}
-		return out, &diagram.IntrospectFailedError{Msg: truncate(Redact(msg, t.Password, t.User), 400)}
+		return out, &diagram.IntrospectFailedError{Msg: truncate(Redact(friendlyError(err, msg), t.Password, t.User), 400)}
 	}
 	return out, nil
 }
@@ -139,4 +141,34 @@ func nonNil[T any](s []T) []T {
 		return []T{}
 	}
 	return s
+}
+
+// tlsConfig is the TLS setup for a target, nil when SSL is off. The server
+// certificate is verified against the system roots under the host the user
+// entered (the connection itself is dialled to the already checked IP, so
+// ServerName must stay the name). Verification is skipped only when the user
+// chose SSLInsecure.
+func tlsConfig(t diagram.DBTarget) *tls.Config {
+	if !t.SSL {
+		return nil
+	}
+	return &tls.Config{
+		MinVersion:         tls.VersionTLS12,
+		ServerName:         strings.Trim(t.Host, "[]"),
+		InsecureSkipVerify: t.SSLInsecure, //nolint:gosec // only on the user's explicit "do not verify" choice
+	}
+}
+
+// friendlyError explains a certificate verification failure and the opt-out;
+// any other error keeps its own message.
+func friendlyError(err error, msg string) string {
+	var unknown x509.UnknownAuthorityError
+	var host x509.HostnameError
+	var invalid x509.CertificateInvalidError
+	var verify *tls.CertificateVerificationError
+	if errors.As(err, &unknown) || errors.As(err, &host) || errors.As(err, &invalid) || errors.As(err, &verify) ||
+		strings.Contains(msg, "failed to verify certificate") || strings.Contains(msg, "x509:") {
+		return "The server certificate could not be verified. If the server uses a self-signed certificate, choose \"Do not verify the server certificate\" (sslInsecure) - less secure. Details: " + msg
+	}
+	return msg
 }

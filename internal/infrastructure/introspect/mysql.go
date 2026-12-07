@@ -2,7 +2,6 @@ package introspect
 
 import (
 	"context"
-	"crypto/tls"
 	"database/sql"
 	"net"
 	"regexp"
@@ -39,9 +38,7 @@ func (s *Service) mysql(ctx context.Context, t diagram.DBTarget) (diagram.Intros
 	cfg.Net, cfg.Addr = "tcp", net.JoinHostPort(strings.Trim(t.Host, "[]"), strconv.Itoa(t.Port))
 	cfg.Timeout, cfg.ReadTimeout = ConnectTimeout, StatementTimeout
 	cfg.AllowAllFiles, cfg.MultiStatements, cfg.AllowCleartextPasswords = false, false, false
-	if t.SSL {
-		cfg.TLS = &tls.Config{InsecureSkipVerify: true, ServerName: t.Host} //nolint:gosec // encrypted, not verified, like the Node server
-	}
+	cfg.TLS = tlsConfig(t)
 	d := s.dialer()
 	cfg.DialFunc = d.DialContext // resolves, checks every answer, dials the checked address
 	connector, err := mysql.NewConnector(cfg)

@@ -1275,4 +1275,32 @@ func (d *Diagrams) memberLost(ctx context.Context, projectID string, userID int)
 	if d.Cutoff != nil {
 		d.Cutoff.MemberLost(ctx, projectID, userID)
 	}
+	d.pauseWebhooksOf(ctx, projectID, userID)
+}
+
+// pauseWebhooksOf deactivates the webhooks userID made in the project once
+// they can no longer edit it, so events stop reaching an endpoint of someone
+// who has lost access. An owner can switch them back on.
+func (d *Diagrams) pauseWebhooksOf(ctx context.Context, projectID string, userID int) {
+	if d.Webhooks == nil {
+		return
+	}
+	ctx = context.WithoutCancel(ctx)
+	if role, err := d.Repo.MemberRole(ctx, projectID, userID); err == nil && role.Allows(diagram.RoleEditor) {
+		return
+	}
+	hooks, err := d.Webhooks.Webhooks(ctx, projectID)
+	if err != nil {
+		zap.L().Warn("webhooks: list for a lost member", zap.String("project", projectID), zap.Error(err))
+		return
+	}
+	for _, h := range hooks {
+		if h.CreatedBy != userID || !h.Active {
+			continue
+		}
+		h.Active = false
+		if err := d.Webhooks.UpdateWebhook(ctx, h); err != nil {
+			zap.L().Warn("webhooks: deactivate", zap.String("webhook", h.ID), zap.Error(err))
+		}
+	}
 }

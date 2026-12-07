@@ -39,8 +39,10 @@ func (s *zStorageOK) Get(context.Context, string) (application.Object, error) {
 
 type zSocialProv struct{ c *zctl }
 
-func (p zSocialProv) Begin(context.Context) (string, error) { return "https://idp.example/x", p.c.err }
-func (p zSocialProv) Finish(context.Context, string, string) (application.ExternalIdentity, error) {
+func (p zSocialProv) Begin(context.Context, string) (string, error) {
+	return "https://idp.example/x", p.c.err
+}
+func (p zSocialProv) Finish(context.Context, string, string, string) (application.ExternalIdentity, error) {
 	return application.ExternalIdentity{Subject: "s1", Email: "a@b.co", EmailVerified: true, Name: "A"}, p.c.err
 }
 

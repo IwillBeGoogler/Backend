@@ -889,6 +889,10 @@ func (f *zIdent) CreateAccount(ctx context.Context, userID int, email string, pa
 	return
 }
 
+func (f *zIdent) AccountEmail(ctx context.Context, userID int) (r0 string, r1 error) {
+	r1 = f.c.err
+	return
+}
 func (f *zIdent) EnsureSuperAdmin(ctx context.Context, userID int, email string, password string) (r0 error) {
 	r0 = f.c.err
 	return

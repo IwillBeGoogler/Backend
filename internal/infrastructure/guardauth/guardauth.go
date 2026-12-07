@@ -231,6 +231,17 @@ func (i Identity) EnsureSuperAdmin(ctx context.Context, userID int, email, passw
 	return err
 }
 
+func (i Identity) AccountEmail(ctx context.Context, userID int) (string, error) {
+	u, err := i.G.Identity.User(ctx, identitydomain.UserID(uid(userID)))
+	if errors.Is(err, identitydomain.ErrUserNotFound) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return string(u.Email), nil
+}
+
 func credentialsErr(err error) error {
 	switch {
 	case errors.Is(err, identitydomain.ErrInvalidCredentials), errors.Is(err, identitydomain.ErrUserBlocked),

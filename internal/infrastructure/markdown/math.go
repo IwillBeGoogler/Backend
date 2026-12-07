@@ -170,10 +170,30 @@ func restoreMath(s string, found []formula) string {
 		}
 		return `<span class="math-inline" data-tex="` + tex + `">$` + tex + `$</span>`
 	}
+	// Inside a tag a token sits in an attribute value: keep the formula as
+	// escaped text there, since an element would close the attribute early.
+	s = htmlTag.ReplaceAllStringFunc(s, func(tag string) string {
+		return mathToken.ReplaceAllStringFunc(tag, func(tok string) string {
+			m := mathToken.FindStringSubmatch(tok)
+			i, err := strconv.Atoi(m[2])
+			if err != nil || i >= len(found) {
+				return ""
+			}
+			d := "$"
+			if found[i].block {
+				d = "$$"
+			}
+			return html.EscapeString(d + found[i].tex + d)
+		})
+	})
 	s = alone.ReplaceAllStringFunc(s, func(m string) string {
 		return el(strings.TrimSuffix(strings.TrimPrefix(m, "<p>"), "</p>"), "div")
 	})
 	return mathToken.ReplaceAllStringFunc(s, func(tok string) string { return el(tok, "span") })
 }
+
+// htmlTag matches one tag of sanitized HTML, where < and > in text and
+// attribute values are already escaped.
+var htmlTag = regexp.MustCompile(`<[^<>]*>`)
 
 var alone = regexp.MustCompile(`<p>` + mathNonce + `B\d+Y</p>`)

@@ -218,7 +218,13 @@ func New(ctx context.Context, cfg config.Config) (_ *Services, err error) {
 	s.Accounts = accounts
 
 	if cfg.AdminUsername != "" && cfg.AdminEmail != "" && cfg.AdminPassword != "" {
-		if err := accounts.EnsureAdmin(ctx, cfg.AdminUsername, cfg.AdminEmail, cfg.AdminPassword); err != nil {
+		err := accounts.EnsureAdmin(ctx, cfg.AdminUsername, cfg.AdminEmail, cfg.AdminPassword)
+		switch {
+		case errors.Is(err, application.ErrAdminSeedRefused):
+			// Someone else holds ADMIN_USERNAME. Nothing was granted; keep serving
+			// rather than let a squatted name stop the site from starting.
+			zap.L().Error("seed admin refused: free the username or change ADMIN_USERNAME", zap.Error(err))
+		case err != nil:
 			return nil, fmt.Errorf("seed admin: %w", err)
 		}
 	}

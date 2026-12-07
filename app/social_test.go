@@ -188,9 +188,16 @@ func (f *fakeGitHub) authorize(t *testing.T, loc string) string {
 	return cb.String()
 }
 
+// noBindingCookie makes callback behave like a browser that never ran login.
+var noBindingCookie bool
+
 var noFollow = &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 
+// bound holds, per OAuth state, the binding cookie the browser got at login.
+var bound sync.Map
+
 // begin starts a sign-in and returns the provider URL the app redirected to.
+// Like a browser it keeps the binding cookie for callback.
 func begin(t *testing.T, e *env, provider string) string {
 	t.Helper()
 	res, err := noFollow.Get(e.srv.URL + "/api/auth/oauth/" + provider + "/login")
@@ -199,7 +206,15 @@ func begin(t *testing.T, e *env, provider string) string {
 	if res.StatusCode != http.StatusFound {
 		t.Fatalf("login = %d", res.StatusCode)
 	}
-	return res.Header.Get("Location")
+	loc := res.Header.Get("Location")
+	if u, err := url.Parse(loc); err == nil {
+		for _, c := range res.Cookies() {
+			if c.Name == "oauth_"+provider && c.HttpOnly && c.SameSite == http.SameSiteLaxMode && c.Value != "" {
+				bound.Store(u.Query().Get("state"), c)
+			}
+		}
+	}
+	return loc
 }
 
 func (f *fakeIdP) signIn(t *testing.T, e *env, claims map[string]any) url.Values {
@@ -224,9 +239,17 @@ func callback(t *testing.T, e *env, provider, cb string) url.Values {
 	if u.Path != "/api/auth/oauth/"+provider+"/callback" {
 		t.Fatalf("redirect_uri = %s", cb)
 	}
-	res, err := noFollow.Get(e.srv.URL + u.RequestURI())
+	req, err := http.NewRequest(http.MethodGet, e.srv.URL+u.RequestURI(), nil)
+	must(t, err)
+	if c, ok := bound.Load(u.Query().Get("state")); ok && !noBindingCookie {
+		req.AddCookie(c.(*http.Cookie))
+	}
+	res, err := noFollow.Do(req)
 	must(t, err)
 	res.Body.Close()
+	if cleared := res.Cookies(); len(cleared) != 1 || cleared[0].Name != "oauth_"+provider || cleared[0].MaxAge >= 0 {
+		t.Fatalf("callback must clear the binding cookie, got %v", cleared)
+	}
 	loc, err := url.Parse(res.Header.Get("Location"))
 	must(t, err)
 	if res.StatusCode != http.StatusFound || loc.Scheme+"://"+loc.Host+loc.Path != "http://site.test/auth/callback" || loc.RawQuery != "" {
@@ -339,6 +362,17 @@ func TestSocialLogin(t *testing.T) {
 	}
 	if f := callback(t, e, "google", cb); f.Get("error") != "failed" {
 		t.Fatalf("replay: %v", f)
+	}
+	// The flow is bound to the browser that began it: no cookie, no sign-in, and the state is spent.
+	cb = idp.authorize(t, begin(t, e, "google"))
+	noBindingCookie = true
+	f := callback(t, e, "google", cb)
+	noBindingCookie = false
+	if f.Get("error") != "failed" || f.Get("token") != "" {
+		t.Fatalf("callback without binding cookie: %v", f)
+	}
+	if f := callback(t, e, "google", cb); f.Get("error") != "failed" {
+		t.Fatalf("state survived a refused callback: %v", f)
 	}
 	// A state of one provider is useless at the other.
 	cb = gh.authorize(t, begin(t, e, "github"))

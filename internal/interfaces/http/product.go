@@ -23,8 +23,8 @@ import (
 
 // humanCheck refuses signups from bots: the honeypot must stay empty and,
 // when CAPTCHA is on, the Turnstile token must verify. If Cloudflare is
-// unreachable the signup goes through (logged): the per-IP rate limit still
-// applies and a CAPTCHA outage must not stop every signup.
+// unreachable or errors, the request is refused with a retryable 503 (fail
+// closed). CAPTCHA_FAIL_OPEN=true restores accept-on-outage, with a warning.
 func (h *Handler) humanCheck(w http.ResponseWriter, r *http.Request, token, honeypot string) bool {
 	if honeypot != "" {
 		writeError(w, r, http.StatusBadRequest, "captcha failed")
@@ -41,8 +41,13 @@ func (h *Handler) humanCheck(w http.ResponseWriter, r *http.Request, token, hone
 		writeError(w, r, http.StatusBadRequest, "captcha failed")
 		return false
 	default:
-		zap.L().Warn("captcha unavailable; signup allowed", zap.Error(err))
-		return true
+		if h.CaptchaFailOpen {
+			zap.L().Warn("captcha unavailable; request allowed (CAPTCHA_FAIL_OPEN)", zap.Error(err))
+			return true
+		}
+		zap.L().Error("captcha unavailable; request refused", zap.Error(err))
+		writeError(w, r, http.StatusServiceUnavailable, "captcha verification is temporarily unavailable, please try again shortly")
+		return false
 	}
 }
 
@@ -243,7 +248,13 @@ func (h *Handler) prerender(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("Cache-Control", "public, max-age=300")
+	// A signed-in viewer can be shown their own draft: keep that out of shared caches.
+	w.Header().Set("Vary", "Authorization, Cookie")
+	if h.viewerID(r) != 0 {
+		w.Header().Set("Cache-Control", "private, no-store")
+	} else {
+		w.Header().Set("Cache-Control", "public, max-age=300")
+	}
 	w.Header().Set("X-Robots-Tag", "all")
 	w.WriteHeader(status)
 	_, _ = w.Write(buf.Bytes())

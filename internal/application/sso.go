@@ -41,7 +41,9 @@ type ExternalIdentity struct {
 // provider+subject link first (so an email change at the provider does not
 // matter), else by verified email (linking it), else it creates the account.
 // Then it opens a normal Guard session. The provider counts as the first
-// factor, so local two-factor is not asked.
+// factor only: when the account has two-factor on, no session starts and the
+// result is the same MFARequired challenge a password login returns, which
+// the client redeems at the login-2fa step.
 func (a *Accounts) LoginExternal(ctx context.Context, provider string, id ExternalIdentity, m Meta) (Session, error) {
 	ctx, span := tracer.Start(ctx, "Accounts.LoginExternal")
 	defer span.End()
@@ -64,6 +66,19 @@ func (a *Accounts) LoginExternal(ctx context.Context, provider string, id Extern
 		if err := a.Social.Link(ctx, provider, id.Subject, u.ID); err != nil {
 			return Session{}, err
 		}
+	}
+	if on, err := a.mfaEnabled(ctx, u.ID); err != nil {
+		return Session{}, err
+	} else if on {
+		if a.Challenges == nil {
+			return Session{}, ErrInvalidCredentials
+		}
+		token, err := a.Challenges.Issue(ctx, u.ID, mfaChallengeTTL)
+		if err != nil {
+			return Session{}, err
+		}
+		a.blog.Audit.Record(ctx, u.ID, "auth.sso_mfa_challenge", "user:"+itoa(u.ID), map[string]any{"provider": provider, "ip": m.IP, "linked": linked})
+		return Session{MFARequired: true, MFAToken: token}, nil
 	}
 	c, err := a.identity.StartSession(ctx, u.ID, m)
 	if err != nil {

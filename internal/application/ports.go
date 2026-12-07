@@ -192,6 +192,9 @@ func NewSession(c Credentials, u user.User) Session {
 type Identity interface {
 	CreateAccount(ctx context.Context, userID int, email, password string) error
 	EnsureSuperAdmin(ctx context.Context, userID int, email, password string) error
+	// AccountEmail is the email of userID's Guard account, or "" when the
+	// user has none (the admin seed checks it before granting super_admin).
+	AccountEmail(ctx context.Context, userID int) (string, error)
 	Login(ctx context.Context, email, password string, m Meta) (Credentials, error)
 	// Refresh rotates a session: the old token stops working.
 	Refresh(ctx context.Context, token string) (Credentials, error)
