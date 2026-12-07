@@ -104,11 +104,16 @@ func TestCovIntrospectMySQL(t *testing.T) {
 	if !sawFK || !sawGroup || !sawGen {
 		t.Errorf("fk %v group %v gen %v: %+v", sawFK, sawGroup, sawGen, out.Schema.Tables)
 	}
-	// explicit schema, ssl (server has a self-signed cert), default port
+	// explicit schema, ssl, default port. The server has a self-signed cert: verified TLS
+	// refuses it, the explicit "do not verify" choice connects.
 	tg2 := tg
 	tg2.Schema, tg2.SSL = "blog", true
+	if _, err := svc.Introspect(ctx, tg2); err == nil {
+		t.Errorf("ssl: self-signed cert must fail verification")
+	}
+	tg2.SSLInsecure = true
 	if _, err := svc.Introspect(ctx, tg2); err != nil {
-		t.Errorf("ssl: %v", err)
+		t.Errorf("ssl insecure: %v", err)
 	}
 	// wrong password: failure with the password scrubbed
 	bad := tg

@@ -34,7 +34,7 @@ const refreshCookiePath = "/api/auth"
 // as bindingCookie (PublicURL). Guard's own cookies are guard_session and
 // guard_refresh, so the names never collide.
 func (h *Handler) refreshCookie() http.Cookie {
-	c := http.Cookie{Name: "refresh", Path: refreshCookiePath, HttpOnly: true, SameSite: http.SameSiteStrictMode}
+	c := http.Cookie{Name: "refresh", Path: refreshCookiePath, HttpOnly: true, SameSite: http.SameSiteStrictMode} //nolint:gosec // Secure set below under https; plain-http dev only
 	if strings.HasPrefix(strings.ToLower(h.PublicURL), "https://") {
 		c.Name, c.Secure = "__Secure-refresh", true
 	}
@@ -43,7 +43,7 @@ func (h *Handler) refreshCookie() http.Cookie {
 
 // setRefreshCookie stores token until expires (the refresh token's own expiry).
 func (h *Handler) setRefreshCookie(w http.ResponseWriter, token string, expires time.Time) {
-	c := h.refreshCookie()
+	c := h.refreshCookie() //nolint:gosec // Secure under https, see refreshCookie
 	c.Value = token
 	if c.MaxAge = int(time.Until(expires).Seconds()); c.MaxAge <= 0 {
 		return // already expired: setting it would delete it
@@ -52,7 +52,7 @@ func (h *Handler) setRefreshCookie(w http.ResponseWriter, token string, expires 
 }
 
 func (h *Handler) clearRefreshCookie(w http.ResponseWriter) {
-	c := h.refreshCookie()
+	c := h.refreshCookie() //nolint:gosec // Secure under https, see refreshCookie
 	c.MaxAge = -1
 	http.SetCookie(w, &c)
 }

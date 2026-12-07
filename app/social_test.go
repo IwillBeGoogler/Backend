@@ -247,8 +247,15 @@ func callback(t *testing.T, e *env, provider, cb string) url.Values {
 	res, err := noFollow.Do(req)
 	must(t, err)
 	res.Body.Close()
-	if cleared := res.Cookies(); len(cleared) != 1 || cleared[0].Name != "oauth_"+provider || cleared[0].MaxAge >= 0 {
-		t.Fatalf("callback must clear the binding cookie, got %v", cleared)
+	// A successful sign-in also sets the refresh cookie; the binding cookie must be among them, cleared.
+	cleared := false
+	for _, c := range res.Cookies() {
+		if c.Name == "oauth_"+provider {
+			cleared = c.MaxAge < 0
+		}
+	}
+	if !cleared {
+		t.Fatalf("callback must clear the binding cookie, got %v", res.Cookies())
 	}
 	loc, err := url.Parse(res.Header.Get("Location"))
 	must(t, err)

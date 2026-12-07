@@ -36,7 +36,7 @@ func (h *Handler) bindingCookie(provider string) http.Cookie {
 	if strings.HasPrefix(strings.ToLower(h.PublicURL), "https://") {
 		return http.Cookie{Name: "__Host-oauth_" + provider, Path: "/", Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode}
 	}
-	return http.Cookie{Name: "oauth_" + provider, Path: "/api/auth/oauth/" + provider + "/callback", HttpOnly: true, SameSite: http.SameSiteLaxMode}
+	return http.Cookie{Name: "oauth_" + provider, Path: "/api/auth/oauth/" + provider + "/callback", HttpOnly: true, SameSite: http.SameSiteLaxMode} //nolint:gosec // plain-http dev only: Secure would drop the cookie
 }
 
 func (h *Handler) socialProvider(w http.ResponseWriter, r *http.Request) (string, SocialProvider, bool) {
@@ -74,7 +74,7 @@ func (h *Handler) socialLogin(w http.ResponseWriter, r *http.Request) {
 		h.ssoRedirect(w, r, url.Values{"error": {"failed"}})
 		return
 	}
-	c := h.bindingCookie(name)
+	c := h.bindingCookie(name) //nolint:gosec // Secure under https, see bindingCookie
 	c.Value, c.MaxAge = binding, int(oauthCookieTTL/time.Second)
 	http.SetCookie(w, &c)
 	w.Header().Set("Cache-Control", "no-store")
@@ -95,7 +95,7 @@ func (h *Handler) socialCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, m, q := r.Context(), h.meta(r), r.URL.Query()
 	// The binding cookie is single use: clear it whatever happens next.
-	c := h.bindingCookie(name)
+	c := h.bindingCookie(name) //nolint:gosec // Secure under https, see bindingCookie
 	binding := ""
 	if bc, err := r.Cookie(c.Name); err == nil {
 		binding = bc.Value

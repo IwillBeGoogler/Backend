@@ -11,7 +11,7 @@ import (
 func TestWebhooksOfMemberWhoLostEditAccessAreDeactivated(t *testing.T) {
 	active := func(e hookEnv, id string) bool {
 		t.Helper()
-		for _, h := range must1[[]diagram.Webhook](t)(e.Diagrams.Webhooks.Webhooks(dctx, e.pid)) {
+		for _, h := range must1[[]diagram.Webhook](t)(e.Webhooks.Webhooks(dctx, e.pid)) {
 			if h.ID == id {
 				return h.Active
 			}
