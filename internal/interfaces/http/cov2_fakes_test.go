@@ -50,6 +50,11 @@ func (f *zPosts) GetBySlug(ctx context.Context, slug string, viewerID int) (r0 p
 	return
 }
 
+func (f *zPosts) GetByShortCode(ctx context.Context, code string) (r0 post.Post, r1 error) {
+	r1 = f.c.err
+	return
+}
+
 func (f *zPosts) Create(ctx context.Context, d post.Draft, authorID int, author string) (r0 post.Post, r1 error) {
 	r1 = f.c.err
 	return

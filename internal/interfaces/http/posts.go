@@ -100,6 +100,25 @@ func (h *Handler) getPostBySlug(w http.ResponseWriter, r *http.Request) {
 	respond(w, r, http.StatusOK, p, err, postNotFound)
 }
 
+// postShortLink redirects /s/{code} (301) to the post's full URL, /@author/slug.
+// Unknown codes and posts that are not public are 404.
+//
+// Auth: none.
+//
+// spector:tags posts
+func (h *Handler) postShortLink(w http.ResponseWriter, r *http.Request) {
+	p, err := h.Blog.PostByShortCode(r.Context(), r.PathValue("code"))
+	if err != nil {
+		problem(w, r, toProblem(err, postNotFound))
+		return
+	}
+	to := "/p/" + p.Slug
+	if p.Author != "" {
+		to = "/@" + p.Author + "/" + p.Slug
+	}
+	http.Redirect(w, r, to, http.StatusMovedPermanently)
+}
+
 // createPost publishes, drafts or schedules a post as the logged-in user.
 //
 // status is draft, scheduled (needs a future publish_at) or published

@@ -321,6 +321,8 @@ func (h *Handler) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/admin/analytics", h.analytics)
 	mux.HandleFunc("GET /api/admin/insights", h.adminInsights)
 	mux.HandleFunc("GET /api/prerender/{path...}", h.prerender)
+	// Short post links live outside /api: the web proxy sends /s/* here (Web/nginx.conf, Web/vite/devProxy.ts).
+	mux.HandleFunc("GET /s/{code}", h.postShortLink)
 	h.adminDiagramRoutes(mux)
 	h.diagramRoutes(mux)
 	// Anything else under /api is a JSON 404, not the mux's plain text.

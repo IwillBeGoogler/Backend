@@ -19,7 +19,7 @@ type PostRepo struct{ db *pgxpool.Pool }
 func NewPostRepo(db *pgxpool.Pool) *PostRepo { return &PostRepo{db: db} }
 
 // postCols selects a post with its labels and comment count.
-const postCols = `p.id, p.title, p.subtitle, p.slug, p.status, p.body, p.reading_time, p.publish_at, p.published_at,
+const postCols = `p.id, p.title, p.subtitle, p.slug, p.short_code, p.status, p.body, p.reading_time, p.publish_at, p.published_at,
 	COALESCE((SELECT username FROM users WHERE id = p.user_id), p.author), COALESCE(p.category_id, 0), COALESCE(p.publication_id, 0), COALESCE(p.user_id, 0), p.cover_url, p.tags, p.likes, p.claps,
 	(SELECT count(*) FROM comments c WHERE c.post_id = p.id),
 	COALESCE((SELECT json_agg(json_build_object('id', l.id, 'name', l.name, 'color', l.color) ORDER BY l.name)
@@ -40,7 +40,7 @@ func notHidden(param string) string {
 // scanPost scans postCols followed by any extra destinations.
 func scanPost(row pgx.Row, extra ...any) (post.Post, error) {
 	var p post.Post
-	dest := append([]any{&p.ID, &p.Title, &p.Subtitle, &p.Slug, &p.Status, &p.Body, &p.ReadingTime, &p.PublishAt,
+	dest := append([]any{&p.ID, &p.Title, &p.Subtitle, &p.Slug, &p.ShortCode, &p.Status, &p.Body, &p.ReadingTime, &p.PublishAt,
 		&p.PublishedAt, &p.Author, &p.CategoryID, &p.PublicationID, &p.UserID, &p.CoverURL, &p.Tags, &p.Likes, &p.Claps, &p.CommentsCount,
 		&p.Labels, &p.CreatedAt, &p.UpdatedAt, &p.CanonicalURL, &p.CategoryIDs, &p.Glossary, &p.Lang, &p.Languages}, extra...)
 	err := row.Scan(dest...)
@@ -168,6 +168,10 @@ func (r *PostRepo) GetBySlug(ctx context.Context, slug string, viewerID int) (po
 	return r.getWhere(ctx, `p.slug = $1`, slug, viewerID)
 }
 
+func (r *PostRepo) GetByShortCode(ctx context.Context, code string) (post.Post, error) {
+	return r.getWhere(ctx, `p.short_code = $1`, code, 0)
+}
+
 func (r *PostRepo) getWhere(ctx context.Context, where string, key any, viewerID int) (post.Post, error) {
 	var myClaps int
 	var bookmarked bool
@@ -192,15 +196,33 @@ func refErr(err error) error {
 	return err
 }
 
+// shortCodeTries is how often Create draws a new short code after a collision.
+const shortCodeTries = 3
+
 func (r *PostRepo) Create(ctx context.Context, d post.Draft, authorID int, author string) (post.Post, error) {
+	var id int
+	var err error
+	for range shortCodeTries {
+		err = r.insert(ctx, d, authorID, author, &id)
+		if pgCode(err) != pgUniqueViolation || constraint(err) != "posts_short_code_key" {
+			break
+		}
+	}
+	if err != nil {
+		return post.Post{}, refErr(err)
+	}
+	return r.Get(ctx, id, 0)
+}
+
+func (r *PostRepo) insert(ctx context.Context, d post.Draft, authorID int, author string, out *int) error {
 	var id int
 	err := pgx.BeginFunc(ctx, r.db, func(tx pgx.Tx) error {
 		err := tx.QueryRow(ctx, `INSERT INTO posts (title, subtitle, slug, status, publish_at, body, reading_time,
-				published_at, author, category_id, user_id, cover_url, tags, publication_id, canonical_url, glossary, lang)
+				published_at, author, category_id, user_id, cover_url, tags, publication_id, canonical_url, glossary, lang, short_code)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, CASE WHEN $4 IN ('published', 'unlisted') THEN now() END,
-				$8, NULLIF($9, 0), NULLIF($10, 0), $11, $12, NULLIF($13, 0), $14, $15, COALESCE(NULLIF($16, ''), 'uz')) RETURNING id`,
+				$8, NULLIF($9, 0), NULLIF($10, 0), $11, $12, NULLIF($13, 0), $14, $15, COALESCE(NULLIF($16, ''), 'uz'), $17) RETURNING id`,
 			d.Title, d.Subtitle, post.NewSlug(d.Title), d.Status, d.PublishAt, d.Body, post.ReadingTime(d.Body),
-			author, d.CategoryID, authorID, d.CoverURL, d.Tags, d.PublicationID, d.CanonicalURL, glossaryJSON(d.Glossary), d.Lang).Scan(&id)
+			author, d.CategoryID, authorID, d.CoverURL, d.Tags, d.PublicationID, d.CanonicalURL, glossaryJSON(d.Glossary), d.Lang, post.NewShortCode()).Scan(&id)
 		if err != nil {
 			return err
 		}
@@ -209,10 +231,8 @@ func (r *PostRepo) Create(ctx context.Context, d post.Draft, authorID int, autho
 		}
 		return setLabels(ctx, tx, id, d.LabelIDs)
 	})
-	if err != nil {
-		return post.Post{}, refErr(err)
-	}
-	return r.Get(ctx, id, 0)
+	*out = id
+	return err
 }
 
 func (r *PostRepo) Update(ctx context.Context, id int, d post.Draft) (post.Post, error) {

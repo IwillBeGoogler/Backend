@@ -174,6 +174,24 @@ func (b *Blog) GetPostBySlug(ctx context.Context, slug string, viewerID int) (po
 	return b.render(p), err
 }
 
+// PostByShortCode resolves a /s/<code> link. Only posts anyone may read (published or unlisted)
+// resolve; drafts and scheduled posts are not found, whoever asks.
+func (b *Blog) PostByShortCode(ctx context.Context, code string) (post.Post, error) {
+	ctx, span := tracer.Start(ctx, "Blog.PostByShortCode")
+	defer span.End()
+	if !post.ValidShortCode(code) {
+		return post.Post{}, domain.ErrNotFound
+	}
+	p, err := b.Posts.GetByShortCode(ctx, code)
+	if err != nil {
+		return post.Post{}, err
+	}
+	if !p.IsReadable() {
+		return post.Post{}, domain.ErrNotFound
+	}
+	return p, nil
+}
+
 // readable is GetPost without rendering, for permission checks.
 func (b *Blog) readable(ctx context.Context, id, viewerID int) (post.Post, error) {
 	p, err := b.Posts.Get(ctx, id, viewerID)

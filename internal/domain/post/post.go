@@ -33,6 +33,7 @@ type Post struct {
 	Title         string           `json:"title"`
 	Subtitle      string           `json:"subtitle"`
 	Slug          string           `json:"slug"`
+	ShortCode     string           `json:"short_code"` // /s/<code> redirects to the post
 	Status        Status           `json:"status"`
 	Lang          string           `json:"lang"`      // original language, one of Langs
 	Languages     []string         `json:"languages"` // original first, then translations
@@ -268,6 +269,36 @@ func NewSlug(title string) string {
 	return base + "-" + hex.EncodeToString(suffix)
 }
 
+// ShortCodeLen is the length of a post's short code.
+const ShortCodeLen = 5
+
+const base62 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+
+// NewShortCode returns a random base62 code for the /s/<code> short link.
+func NewShortCode() string {
+	b := make([]byte, ShortCodeLen)
+	for i := range b {
+		// 248 = 4*62 is the largest multiple of 62 under 256: reject above it, so every character is equally likely
+		for {
+			var x [1]byte
+			rand.Read(x[:])
+			if x[0] < 248 {
+				b[i] = base62[int(x[0])%62]
+				break
+			}
+		}
+	}
+	return string(b)
+}
+
+// ValidShortCode reports whether s looks like a short code.
+func ValidShortCode(s string) bool {
+	if len(s) != ShortCodeLen {
+		return false
+	}
+	return !strings.ContainsFunc(s, func(r rune) bool { return !strings.ContainsRune(base62, r) })
+}
+
 // NormalizeTag lower-cases and trims a tag.
 func NormalizeTag(t string) string { return strings.ToLower(strings.TrimSpace(t)) }
 
@@ -475,6 +506,8 @@ type Repository interface {
 	// Get and GetBySlug fill Liked and Bookmarked for viewerID (0 = anonymous).
 	Get(ctx context.Context, id, viewerID int) (Post, error)
 	GetBySlug(ctx context.Context, slug string, viewerID int) (Post, error)
+	// GetByShortCode finds a post by its /s/<code> code.
+	GetByShortCode(ctx context.Context, code string) (Post, error)
 	// Create sets slug, reading time and published_at (when published).
 	Create(ctx context.Context, d Draft, authorID int, author string) (Post, error)
 	// Update keeps the slug; published_at is set on first publish.
