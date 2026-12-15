@@ -283,8 +283,8 @@ func TestCertificateAPI(t *testing.T) {
 	must(t, err)
 	defer db.Close(context.Background())
 	_, err = db.Exec(ctx, `WITH made AS (
-			INSERT INTO posts (user_id, title, slug, body, status, published_at)
-			SELECT $2, 'Day', 'cert-day-' || i, repeat('a', 300), 'published', now() - make_interval(days => 31 - i)
+			INSERT INTO posts (user_id, title, slug, short_code, body, status, published_at)
+			SELECT $2, 'Day', 'cert-day-' || i, 'c' || lpad(i::text, 4, '0'), repeat('a', 300), 'published', now() - make_interval(days => 31 - i)
 			FROM generate_series(0, 29) i RETURNING id)
 		INSERT INTO challenge_posts (challenge_id, post_id) SELECT $1, id FROM made`, c.ID, ali.user.ID)
 	must(t, err)
